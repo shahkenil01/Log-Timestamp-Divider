@@ -1,5 +1,21 @@
 [
   {
+    "id": "461708915",
+    "filename": "Update_and_Start_ActMaster.bat",
+    "stored_name": "Update_and_Start_ActMaster.bat",
+    "title": "Update_and_Start_ActMaster",
+    "description": "Place `Update_and_Start_ActMaster.bat` inside your main `ActMaster_copy` that i already provided folder (next to `2_Start_ActMaster.bat`).\r\nDouble-click it to automatically update the app (your `.env`, Excel log, and local database stay untouched) and start the server.",
+    "file_size": 232487,
+    "file_size_formatted": "227.0 KB",
+    "uploaded_by": "AutomationPagluTeam",
+    "created_at": "2026-11-28 22:22:49",
+    "download_url": "https://github.com/shahkenil01/Log-Timestamp-Divider/releases/download/v20261128-222249/Update_and_Start_ActMaster.bat",
+    "asset_id": 805282291,
+    "tag_name": "v20261128-222249",
+    "download_password": "",
+    "has_password": false
+  },
+  {
     "id": "461428134",
     "filename": "ActMaster_ActMaster_MadeBy_AutomationPagluTeam_v3.zip",
     "stored_name": "ActMaster_ActMaster_MadeBy_AutomationPagluTeam_v3.zip",
@@ -8,7 +24,7 @@
     "file_size": 175451426,
     "file_size_formatted": "167.3 MB",
     "uploaded_by": "AutomationPagluTeam",
-    "created_at": "2026-11-28 14:31:40",
+    "created_at": "2026-11-28 14:31:41",
     "download_url": "https://github.com/shahkenil01/Log-Timestamp-Divider/releases/download/v20261128-143140/ActMaster_ActMaster_MadeBy_AutomationPagluTeam_v3.zip",
     "asset_id": 803926846,
     "tag_name": "v20261128-143140",
