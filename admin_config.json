@@ -1,11 +1,6 @@
 {
-  "admins": [
-    {
-      "id": "adm_176904b7",
-      "username": "divyansh",
-      "password": "divyansh",
-      "name": "divyansh",
-      "created_at": "2026-11-26 09:37:25"
-    }
-  ]
+  "version": 2,
+  "encrypted": "v2.8bEgS5Dx-nxtPCJ1OcIS8w==.XT9mFE9ZxsPanqiyM7qV24Hgoz57-eID7Jkw8rqSDAyfj6zql_kuIeqbQ3qizn30dBIjbS1-KYQwMTUle9sKWHZBpN5EZ8PxVtYFcyxvAAvj874WLslaweKqErAX0Pj1eENNKj0mh_nlxhZ6ofPbX9dPRXbm2rYKhYi_X4NYn38YI0kUtJzwwss8UsT7TEyRDEnSmSSTE9eKQsAfgVhBof7b1w9fEnefZUBUa9XYcWvX6WeQvRmZDh12nmfd2hYDWa3MA2M1TYENcBlvVi_R-k1HQ6WSIuIOiAr-HdxpdUNSd4qRF1zzFg9lcveJ4X6uz_92dX8xxUZOsQk20QehhMb8ONEsMHEpszgZ-F6iL7k2-k9O2yKmCLPebp7CmoYTdAz1YK61RQRicD4BOP3dHXIOG8YAHsht2nqFfA5GgNt9iIGcyL1StJrVJKpd2E2j9Wv1nTF9Z6Wz-ZoNjHLEI_CXWvMua6WAulE2xFMQz1U5SydaQYoUuXgjMZvGypLoSPqtPdS0lzLTq9TzirFMdRPv1e9Pe_grDShd6tPu9b0sMqZdXQ==.13eb37d70781c0001604cc7fef63bd16840a40e5f64a2d7fa422f2aeb663413f",
+  "updated_at": "2026-11-28 22:55:02",
+  "admins": []
 }
