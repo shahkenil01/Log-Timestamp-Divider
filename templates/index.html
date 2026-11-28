@@ -159,8 +159,8 @@
       background: #ffffff;
       border: 1px solid var(--gray-200);
       border-radius: 10px;
-      padding: 16px;
-      margin-bottom: 14px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
       transition: all 0.2s ease;
     }
 
@@ -173,20 +173,20 @@
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
-      margin-bottom: 6px;
-      gap: 12px;
+      margin-bottom: 4px;
+      gap: 10px;
       flex-wrap: wrap;
     }
 
     .release-title-text {
-      font-size: 0.95rem;
+      font-size: 0.92rem;
       font-weight: 700;
       color: var(--gray-900);
     }
 
     .release-filename-text {
       font-family: 'JetBrains Mono', monospace;
-      font-size: 0.775rem;
+      font-size: 0.74rem;
       color: #0284c7;
       background: #f0f9ff;
       padding: 2px 6px;
@@ -198,22 +198,47 @@
     .release-meta-row {
       display: flex;
       align-items: center;
-      gap: 12px;
-      font-size: 0.75rem;
+      gap: 8px;
+      font-size: 0.72rem;
       color: var(--gray-500);
-      margin-top: 6px;
+      margin-top: 4px;
       flex-wrap: wrap;
     }
 
     .release-desc-box {
       background: #f8fafc;
+      border: 1px solid #e2e8f0;
       border-left: 3px solid #0284c7;
-      padding: 8px 12px;
-      border-radius: 4px;
-      font-size: 0.8rem;
-      color: var(--gray-700);
-      margin-top: 10px;
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 0.76rem;
+      line-height: 1.45;
+      color: #334155;
+      margin-top: 8px;
+    }
+
+    .release-desc-label {
+      font-weight: 700;
+      font-size: 0.69rem;
+      color: #0369a1;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      margin-bottom: 3px;
+    }
+
+    .release-desc-body {
       white-space: pre-wrap;
+      word-break: break-word;
+      margin: 0;
+    }
+
+    .release-desc-body code {
+      background: #e0f2fe;
+      color: #0369a1;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.71rem;
     }
 
     /* Main Container */
@@ -2262,6 +2287,19 @@
       }
     }
 
+    function formatReleaseNoteHtml(text) {
+      if (!text) return '';
+      const cleaned = String(text)
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map(line => line.trimEnd().replace(/^[ \t]{2,}(?![-*•]\s)/, ''))
+        .join('\n')
+        .trim()
+        .replace(/\n{3,}/g, '\n\n');
+      if (!cleaned) return '';
+      return escapeHtml(cleaned).replace(/`([^`\n]+)`/g, '<code>$1</code>');
+    }
+
     function renderPublicReleases(releases) {
       if (!releases || releases.length === 0) {
         zipReleasesList.innerHTML = `
@@ -2277,20 +2315,21 @@
       releases.forEach((rel, idx) => {
         const isLatest = idx === 0;
         const hasPw = Boolean(rel.has_password);
+        const formattedNote = formatReleaseNoteHtml(rel.description);
         html += `
           <div class="release-card-item">
             <div class="release-card-header">
               <div>
                 <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                   <span class="release-title-text">${escapeHtml(rel.title || rel.filename)}</span>
-                  ${isLatest ? '<span style="background: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; font-size: 0.7rem; font-weight: 700; padding: 2px 7px; border-radius: 9999px;">LATEST</span>' : ''}
-                  ${hasPw ? '<span style="background: #fef3c7; color: #b45309; border: 1px solid #fde68a; font-size: 0.7rem; font-weight: 700; padding: 2px 7px; border-radius: 9999px;">🔐 PASSWORD PROTECTED</span>' : ''}
+                  ${isLatest ? '<span style="background: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; font-size: 0.68rem; font-weight: 700; padding: 1px 7px; border-radius: 9999px;">LATEST</span>' : ''}
+                  ${hasPw ? '<span style="background: #fef3c7; color: #b45309; border: 1px solid #fde68a; font-size: 0.68rem; font-weight: 700; padding: 1px 7px; border-radius: 9999px;">🔐 PASSWORD PROTECTED</span>' : ''}
                 </div>
                 <div>
                   <span class="release-filename-text">📦 ${escapeHtml(rel.filename)}</span>
                 </div>
               </div>
-              <button type="button" class="btn btn-primary" style="width: auto; padding: 8px 16px; font-size: 0.8rem; background: #0284c7; box-shadow: 0 2px 4px rgba(2, 132, 199, 0.3);" onclick="handlePublicDownloadClick('${rel.id}', '${encodeURIComponent(rel.title || rel.filename)}', '${encodeURIComponent(rel.filename)}', ${hasPw ? 'true' : 'false'})">
+              <button type="button" class="btn btn-primary" style="width: auto; padding: 7px 14px; font-size: 0.78rem; background: #0284c7; box-shadow: 0 2px 4px rgba(2, 132, 199, 0.25);" onclick="handlePublicDownloadClick('${rel.id}', '${encodeURIComponent(rel.title || rel.filename)}', '${encodeURIComponent(rel.filename)}', ${hasPw ? 'true' : 'false'})">
                 <span>${hasPw ? '🔒 Enter Password & Download' : '📥 Download (' + rel.file_size_formatted + ')'}</span>
               </button>
             </div>
@@ -2301,11 +2340,7 @@
               <span>•</span>
               <span>💾 Size: <strong>${rel.file_size_formatted}</strong></span>
             </div>
-            ${rel.description ? `
-              <div class="release-desc-box">
-                <div style="font-weight: 700; font-size: 0.75rem; color: #0369a1; margin-bottom: 3px;">📝 Release Notes & Instructions:</div>
-                ${escapeHtml(rel.description)}
-              </div>` : ''}
+            ${formattedNote ? `<div class="release-desc-box"><div class="release-desc-label">📝 Release Notes</div><div class="release-desc-body">${formattedNote}</div></div>` : ''}
           </div>
         `;
       });
@@ -2538,7 +2573,10 @@
       }
     }
 
+    let masterReleasesMap = {};
+
     function renderMasterReleasesList(releases) {
+      masterReleasesMap = {};
       if (!releases || releases.length === 0) {
         masterReleasesList.innerHTML = `
           <div style="text-align: center; color: var(--gray-400); padding: 30px; background: #f8fafc; border: 1px dashed var(--gray-300); border-radius: 8px;">
@@ -2549,7 +2587,11 @@
 
       let html = '';
       releases.forEach(rel => {
+        const rid = String(rel.id);
+        masterReleasesMap[rid] = rel;
+        const safeId = escapeHtml(rid);
         const hasPw = Boolean(rel.download_password && rel.download_password.trim());
+        const hasNote = Boolean((rel.description || '').trim());
         html += `
           <div class="release-card-item">
             <div class="release-card-header">
@@ -2560,13 +2602,16 @@
                 </div>
               </div>
               <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                <button type="button" class="action-btn-sm" style="padding: 5px 10px; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd;" onclick="promptEditPassword('${rel.id}', '${encodeURIComponent(rel.download_password || '')}')">
+                <button type="button" class="action-btn-sm" style="padding: 5px 10px; background: #eef2ff; color: #4338ca; border: 1px solid #c7d2fe;" onclick="toggleEditReleaseNote('${safeId}')">
+                  ✏️ ${hasNote ? 'Edit Note' : 'Add Note'}
+                </button>
+                <button type="button" class="action-btn-sm" style="padding: 5px 10px; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd;" onclick="promptEditPassword('${safeId}', '${encodeURIComponent(rel.download_password || '')}')">
                   🔑 ${hasPw ? 'Edit Password' : 'Set Password'}
                 </button>
-                <button type="button" class="action-btn-sm action-btn-dl" style="padding: 5px 10px;" onclick="masterDownloadRelease('${rel.id}', '${encodeURIComponent(rel.download_password || '')}')">
+                <button type="button" class="action-btn-sm action-btn-dl" style="padding: 5px 10px;" onclick="masterDownloadRelease('${safeId}', '${encodeURIComponent(rel.download_password || '')}')">
                   📥 Download (${rel.file_size_formatted})
                 </button>
-                <button type="button" class="action-btn-sm action-btn-reject" style="padding: 5px 10px;" onclick="deleteRelease('${rel.id}', '${encodeURIComponent(rel.title || rel.filename)}')">
+                <button type="button" class="action-btn-sm action-btn-reject" style="padding: 5px 10px;" onclick="deleteRelease('${safeId}', '${encodeURIComponent(rel.title || rel.filename)}')">
                   🗑️ Delete
                 </button>
               </div>
@@ -2578,18 +2623,82 @@
               <span>•</span>
               <span>🔐 Password: <strong style="color: ${hasPw ? '#b45309' : '#15803d'}; background: ${hasPw ? '#fef3c7' : '#dcfce7'}; padding: 2px 7px; border-radius: 4px;">${escapeHtml(rel.download_password || 'None (Open)')}</strong></span>
               <span>•</span>
-              <span>ID: <code style="font-size: 0.72rem;">${rel.id}</code></span>
+              <span>ID: <code style="font-size: 0.72rem;">${safeId}</code></span>
             </div>
-            ${rel.description ? `
-              <div class="release-desc-box">
-                <div style="font-weight: 700; font-size: 0.75rem; color: #0369a1; margin-bottom: 2px;">Release Notes:</div>
-                ${escapeHtml(rel.description)}
-              </div>` : ''}
+            ${hasNote ? `<div class="release-desc-box"><div class="release-desc-label">📝 Release Notes</div><div class="release-desc-body">${formatReleaseNoteHtml(rel.description)}</div></div>` : ''}
+            <div id="editNoteBox_${safeId}" style="display: none; margin-top: 10px; padding: 10px 12px; background: #f8fafc; border: 1.5px solid #c7d2fe; border-radius: 8px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; flex-wrap: wrap;">
+                <span style="font-size: 0.75rem; font-weight: 700; color: #3730a3;">✏️ Edit Release Title &amp; Note</span>
+                <span style="font-size: 0.7rem; color: var(--gray-500);">Tip: wrap commands/files in \`backticks\`</span>
+              </div>
+              <input type="text" id="editNoteTitle_${safeId}" value="${escapeHtml(rel.title || rel.filename)}" placeholder="Release Title / Version" style="margin-bottom: 8px; padding: 6px 10px; font-size: 0.8rem;">
+              <textarea id="editNoteText_${safeId}" rows="4" placeholder="Write concise release notes or update instructions..." style="padding: 8px 10px; font-size: 0.8rem; margin-bottom: 8px;">${escapeHtml((rel.description || '').trim())}</textarea>
+              <div style="display: flex; gap: 6px; justify-content: flex-end;">
+                <button type="button" class="btn btn-secondary" style="width: auto; padding: 5px 12px; font-size: 0.75rem;" onclick="toggleEditReleaseNote('${safeId}', false)">Cancel</button>
+                <button type="button" class="btn btn-success" style="width: auto; padding: 5px 14px; font-size: 0.75rem;" id="btnSaveNote_${safeId}" onclick="saveReleaseNote('${safeId}')">💾 Save Note</button>
+              </div>
+            </div>
           </div>
         `;
       });
       masterReleasesList.innerHTML = html;
     }
+
+    window.toggleEditReleaseNote = function(relId, forceState) {
+      const box = document.getElementById('editNoteBox_' + relId);
+      if (!box) return;
+      const shouldShow = typeof forceState === 'boolean' ? forceState : box.style.display === 'none';
+      if (shouldShow) {
+        const rel = masterReleasesMap[String(relId)];
+        if (rel) {
+          const tInp = document.getElementById('editNoteTitle_' + relId);
+          const nInp = document.getElementById('editNoteText_' + relId);
+          if (tInp) tInp.value = rel.title || rel.filename || '';
+          if (nInp) nInp.value = (rel.description || '').trim();
+        }
+        box.style.display = 'block';
+        const nInp = document.getElementById('editNoteText_' + relId);
+        if (nInp) nInp.focus();
+      } else {
+        box.style.display = 'none';
+      }
+    };
+
+    window.saveReleaseNote = async function(relId) {
+      const tInp = document.getElementById('editNoteTitle_' + relId);
+      const nInp = document.getElementById('editNoteText_' + relId);
+      const btn = document.getElementById('btnSaveNote_' + relId);
+      if (!nInp) return;
+
+      const formData = new FormData();
+      formData.append('release_id', relId);
+      formData.append('title', tInp ? tInp.value.trim() : '');
+      formData.append('description', nInp.value.trim());
+
+      if (btn) {
+        btn.disabled = true;
+        btn.innerText = 'Saving...';
+      }
+
+      try {
+        const resp = await fetch('/api/master/releases/update-note', {
+          method: 'POST',
+          headers: { 'X-Master-Token': masterToken },
+          body: formData
+        });
+        const res = await resp.json();
+        if (!res.success) throw new Error(res.error || 'Failed to update note');
+        showToast('Release note updated successfully!');
+        loadMasterReleases();
+      } catch (err) {
+        showToast('Error updating note: ' + err.message, true);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = '💾 Save Note';
+        }
+      }
+    };
 
     window.promptEditPassword = async function(relId, encCurPw) {
       const curPw = decodeURIComponent(encCurPw);

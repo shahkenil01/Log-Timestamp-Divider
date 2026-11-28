@@ -1259,37 +1259,49 @@ def save_release_file(original_filename, file_bytes, title="", description="", d
     return meta
 
 
-def update_release_password(rel_id: str, new_password: str) -> bool:
-    """Updates the security download password for an existing release."""
+def _update_release_metadata(
+    rel_id: str,
+    *,
+    update_password: bool = False,
+    new_password: str = "",
+    update_description: bool = False,
+    new_description: str = "",
+    update_title: bool = False,
+    new_title: str = "",
+):
+    """Updates release fields (password, title, description/notes) across local cache, cloud store, and GitHub Releases."""
     init_storage()
-    clean_pw = (new_password or "").strip()
     cur = load_local_releases_cache()
-    found = None
-    for r in cur:
-        if str(r.get("id")) == str(rel_id):
-            r["download_password"] = clean_pw
-            r["has_password"] = bool(clean_pw)
-            found = r
-            break
-    
-    if not found:
-        all_rels = list_all_releases(public_view=False)
-        for r in all_rels:
-            if str(r.get("id")) == str(rel_id):
-                r["download_password"] = clean_pw
-                r["has_password"] = bool(clean_pw)
-                found = r
-                cur.insert(0, r)
-                break
+    found = next((r for r in cur if str(r.get("id")) == str(rel_id)), None)
 
     if not found:
-        return False
+        all_rels = list_all_releases(public_view=False)
+        cur = load_local_releases_cache()
+        found = next((r for r in cur if str(r.get("id")) == str(rel_id)), None)
+        if not found:
+            found = next((r for r in all_rels if str(r.get("id")) == str(rel_id)), None)
+            if found:
+                cur.insert(0, found)
+
+    if not found:
+        return None
+
+    clean_pw = (new_password or "").strip()
+    clean_desc = (new_description or "").strip()
+    clean_title = (new_title or "").strip()
+
+    if update_password:
+        found["download_password"] = clean_pw
+        found["has_password"] = bool(clean_pw)
+    if update_description:
+        found["description"] = clean_desc
+    if update_title and clean_title:
+        found["title"] = clean_title
 
     with open(RELEASES_FILE, "w", encoding="utf-8") as f:
         json.dump(cur, f, indent=2, ensure_ascii=False)
-    async_cloud_push("releases.json", cur, f"Update password for release {rel_id}")
+    async_cloud_push("releases.json", cur, f"Update release metadata for {rel_id}")
 
-    # Also update GitHub release body if possible
     token = get_github_token()
     repo = get_github_repo()
     if token and repo and requests and str(rel_id).isdigit():
@@ -1299,14 +1311,47 @@ def update_release_password(rel_id: str, new_password: str) -> bool:
             get_r = requests.get(rel_url, headers=headers, timeout=8)
             if get_r.status_code == 200:
                 body = get_r.json().get("body") or ""
-                clean_body = re.sub(r"<!--\s*meta:\s*(\{.*?\})\s*-->", "", body, flags=re.DOTALL).strip()
-                if clean_pw:
-                    clean_body += f"\n\n<!-- meta: {json.dumps({'password': clean_pw})} -->"
-                requests.patch(rel_url, headers=headers, json={"body": clean_body}, timeout=10)
-        except Exception as exc:
-            print(f"[Releases] Error updating release body on GitHub: {exc}")
+                existing_pw = ""
+                m = re.search(r"<!--\s*meta:\s*(\{.*?\})\s*-->", body, re.DOTALL)
+                if m:
+                    try:
+                        existing_pw = str(json.loads(m.group(1)).get("password") or "").strip()
+                    except Exception:
+                        existing_pw = ""
+                clean_existing_body = re.sub(r"<!--\s*meta:\s*(\{.*?\})\s*-->", "", body, flags=re.DOTALL).strip()
 
-    return True
+                pw_to_keep = clean_pw if update_password else (str(found.get("download_password") or "").strip() or existing_pw)
+                base_body = clean_desc if update_description else clean_existing_body
+                if pw_to_keep:
+                    meta_tag = f"<!-- meta: {json.dumps({'password': pw_to_keep})} -->"
+                    final_body = f"{base_body}\n\n{meta_tag}".lstrip("\n")
+                else:
+                    final_body = base_body
+
+                patch_payload = {"body": final_body}
+                if update_title and clean_title:
+                    patch_payload["name"] = clean_title
+                requests.patch(rel_url, headers=headers, json=patch_payload, timeout=10)
+        except Exception as exc:
+            print(f"[Releases] Error updating release metadata on GitHub: {exc}")
+
+    return found
+
+
+def update_release_password(rel_id: str, new_password: str) -> bool:
+    """Updates the security download password for an existing release."""
+    return _update_release_metadata(rel_id, update_password=True, new_password=new_password) is not None
+
+
+def update_release_details(rel_id: str, description: str, title: str = None):
+    """Updates the release notes (and optional title) for an existing release."""
+    return _update_release_metadata(
+        rel_id,
+        update_description=True,
+        new_description=description,
+        update_title=bool(title and title.strip()),
+        new_title=title or "",
+    )
 
 
 def get_release_by_id(rel_id):

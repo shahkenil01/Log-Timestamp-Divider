@@ -48,6 +48,7 @@ from storage import (
     list_all_releases,
     save_release_file,
     update_release_password,
+    update_release_details,
     generate_download_token,
     verify_download_token,
     get_release_by_id,
@@ -578,6 +579,25 @@ async def master_update_release_password(
     if not ok:
         return JSONResponse({"success": False, "error": "Release package not found."}, status_code=404)
     return JSONResponse({"success": True, "password": password.strip()})
+
+
+@app.post("/api/master/releases/update-note")
+async def master_update_release_note(
+    release_id: str = Form(...),
+    description: str = Form(""),
+    title: str = Form(""),
+    authorization: str = Header(None),
+    x_master_token: str = Header(None)
+):
+    """Master Admin edits release notes (and optional title) for an existing release."""
+    token = x_master_token or authorization
+    if not is_valid_master_token(token):
+        return JSONResponse({"success": False, "error": "Unauthorized. Master Admin access required."}, status_code=401)
+
+    updated = update_release_details(release_id, description, title=title)
+    if not updated:
+        return JSONResponse({"success": False, "error": "Release package not found."}, status_code=404)
+    return JSONResponse({"success": True, "release": updated})
 
 
 @app.post("/api/master/releases/delete")
