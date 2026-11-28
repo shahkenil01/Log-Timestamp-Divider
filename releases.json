@@ -4,7 +4,7 @@
     "filename": "Update_and_Start_ActMaster.bat",
     "stored_name": "Update_and_Start_ActMaster.bat",
     "title": "Update_and_Start_ActMaster",
-    "description": "Place `Update_and_Start_ActMaster.bat` inside your main `ActMaster_copy` that i already provided folder (next to `2_Start_ActMaster.bat`).\r\nDouble-click it to automatically update the app (your `.env`, Excel log, and local database stay untouched) and start the server.",
+    "description": "just download the new .bat file and place it directly inside your ActMaster_v5_copy folder (the main folder where 2_Start_ActMaster.bat and acts_frontend are located). Simply double-click and run it — all updates will apply automatically and the server will start on its own. No need to download the full ZIP file.",
     "file_size": 232487,
     "file_size_formatted": "227.0 KB",
     "uploaded_by": "AutomationPagluTeam",
