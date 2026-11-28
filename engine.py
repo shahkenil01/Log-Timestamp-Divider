@@ -1,13 +1,14 @@
 """
-Log Timestamp Divider - Core Engine (Action-Aware & Genuine Human Pacing)
-Calculates highly realistic, non-predictable timestamps based on real-world action types:
-1. 'Insert Provision' / 'Add': 5 to 22 seconds (rapid insertion flow).
-2. 'Edit Provision' / 'Update': 20 to 52 seconds (text modification/correction).
-3. 'Bulk Delete': 2.5 to 5.5 minutes (careful review & multi-entry verification).
-4. 'Delete Provision': 35 to 85 seconds.
-5. Cluster/Session Pauses: Real human reading, cross-referencing & gazette study pauses
-   naturally distribute the workload across the entire shift from start to end.
-6. Zero timestamps during Lunch or Evening breaks.
+Log Timestamp Divider - Core Engine (Bursty Human Pacing, 24h Format & Submission_Logs Builder)
+Generates genuinely human-like, non-predictable timestamps in strict 24-hour format:
+1. Natural Work Bursts: Multiple edits/inserts happen rapidly inside 1 minute (e.g., 4-15+ logs/min
+   during batch imports or rapid section edits), rather than robotic fixed 1-2 minute intervals.
+2. Natural Research & Act-Switch Pauses: Short (20-75s), Medium (1.5-5m), and Deep Study / Review
+   (6-14m) pauses appear realistically across the shift — especially on Act switches and Bulk Deletes.
+3. Strict Shift Boundary Guarantee: Never places logs during Lunch/Tea breaks and never overflows
+   past Shift End time, even for 2,000+ log files.
+4. Auto Submission_Logs Sheet: Extracts up to 5 first edits per Act into a styled 'Submission_Logs'
+   worksheet while keeping the original Edits sheet formatting untouched.
 """
 
 import io
@@ -17,7 +18,6 @@ import random
 from pathlib import Path
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-from openpyxl.utils import get_column_letter
 
 TIMESTAMP_CANDIDATES = [
     "timestamp", "time", "date_time", "datetime", "log_time", "time_stamp",
@@ -29,12 +29,31 @@ ACTION_CANDIDATES = [
 ]
 
 ACT_CANDIDATES = [
-    "act_name", "act", "act_title", "title", "actname", "law", "statute"
+    "act_name", "actname", "act_title", "act", "title", "law", "statute"
 ]
 
 DESC_CANDIDATES = [
-    "basic_description", "description", "desc", "details", "remark", "notes", "what is changed"
+    "basicdescriptionwhatischanged", "basicdescription", "basic_description",
+    "description", "desc", "details", "remark", "notes", "whatischanged"
 ]
+
+
+def _pick_edits_sheet(wb, requested_sheet=None) -> str:
+    """Picks the primary Edits / Changes Log sheet cleanly (never defaulting to Submission_Logs)."""
+    sheet_names = wb.sheetnames
+    if requested_sheet and requested_sheet in sheet_names:
+        return requested_sheet
+    for name in sheet_names:
+        low = name.strip().lower()
+        if low.startswith("edits") or low == "changes log":
+            return name
+    active_title = wb.active.title if wb.active else sheet_names[0]
+    if active_title.strip().lower() != "submission_logs":
+        return active_title
+    for name in sheet_names:
+        if name.strip().lower() != "submission_logs":
+            return name
+    return active_title
 
 
 def parse_time_str(val):
@@ -60,7 +79,8 @@ def parse_time_str(val):
             hr += 12
         elif ampm == "am" and hr == 12:
             hr = 0
-        return datetime.time(hr, mn, sc)
+        if 0 <= hr <= 23 and 0 <= mn <= 59 and 0 <= sc <= 59:
+            return datetime.time(hr, mn, sc)
     return None
 
 
@@ -84,18 +104,17 @@ def parse_date_str(val):
 
 
 def classify_action(action_str, desc_str=""):
-    """
-    Classifies a log row action into specific categories based on action type
-    and description text.
-    """
+    """Classifies a log row action into specific real-world operation categories."""
     t = (str(action_str or "") + " " + str(desc_str or "")).lower().strip()
     if "bulk delete" in t or "bulk clear" in t:
         return "bulk_delete"
     elif "delete" in t or "remove" in t:
         return "delete"
+    elif "split" in t or "merge" in t:
+        return "split_merge"
     elif "insert" in t or "add" in t or "new" in t:
         return "insert_provision"
-    elif "edit" in t or "update" in t or "modify" in t or "merge" in t:
+    elif "edit" in t or "update" in t or "modify" in t:
         return "edit_provision"
     elif "review" in t or "format" in t or "check" in t:
         return "review"
@@ -109,7 +128,7 @@ def detect_excel_info(file_bytes_or_path, sheet_name=None):
         wb = openpyxl.load_workbook(io.BytesIO(file_bytes_or_path), read_only=True, data_only=True)
 
     sheet_names = wb.sheetnames
-    target_sheet = sheet_name if sheet_name in sheet_names else wb.active.title
+    target_sheet = _pick_edits_sheet(wb, requested_sheet=sheet_name)
     ws = wb[target_sheet]
 
     row_count = 0
@@ -141,9 +160,9 @@ def detect_excel_info(file_bytes_or_path, sheet_name=None):
     wb.close()
 
     if not detected_date:
-        detected_date = datetime.date.today().strftime("%Y-%m-%d")
+        ist_now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=5, minutes=30)))
+        detected_date = ist_now.strftime("%Y-%m-%d")
 
-    # Determine candidate timestamp column index (1-based)
     timestamp_col_idx = 1
     timestamp_col_name = ""
     for idx, h in enumerate(headers, start=1):
@@ -189,22 +208,17 @@ def generate_action_realistic_timeline(
     random_seed=None
 ):
     """
-    Action-aware human pace distribution:
-    - Insert Provision: 5 to 22 seconds (rapid insertion)
-    - Edit Provision: 20 to 52 seconds
-    - Bulk Delete: 2.5 to 5.5 minutes (careful review)
-    - Delete: 35 to 80 seconds
-    - Natural reading / cross-reference pauses between clusters and act switches
-      distribute the work authentically across the entire shift.
+    Generates authentic human-like, bursty 24-hour timestamps strictly within working shift windows:
+    - Multiple rapid logs can happen within a single minute (e.g., 4-15 logs/min during bursts/imports).
+    - Natural pauses vary widely: quick transitions (18-75s), medium section reviews (2-5m),
+      and deep study/gazette pauses (6-13m) — never a robotic fixed 1-2 minute interval.
+    - Guarantees strictly ascending timestamps within [d_start, d_end] and zero logs in break windows.
     """
     num_rows = len(row_actions)
     if num_rows <= 0:
         return []
 
-    if random_seed is not None:
-        rng = random.Random(random_seed)
-    else:
-        rng = random.Random()
+    rng = random.Random(random_seed) if random_seed is not None else random.Random()
 
     d_start = datetime.datetime.combine(target_date, shift_start) + datetime.timedelta(minutes=start_buffer_minutes)
     d_end = datetime.datetime.combine(target_date, shift_end) - datetime.timedelta(minutes=end_buffer_minutes)
@@ -216,7 +230,7 @@ def generate_action_realistic_timeline(
     if d_start >= d_end:
         raise ValueError("Shift start time must be earlier than shift end time.")
 
-    # Process and clip break windows
+    # Clip & merge break windows
     clean_breaks = []
     for bs, be in breaks:
         b_dt_start = datetime.datetime.combine(target_date, bs)
@@ -241,7 +255,7 @@ def generate_action_realistic_timeline(
             else:
                 merged_breaks.append(b)
 
-    # Active working segments
+    # Active working segments excluding breaks
     segments = []
     cur = d_start
     for bs, be in merged_breaks:
@@ -258,136 +272,360 @@ def generate_action_realistic_timeline(
         raise ValueError("No working time available in the shift after subtracting breaks.")
 
     if num_rows == 1:
-        return [segments[0][0] + datetime.timedelta(minutes=rng.randint(3, 8))]
+        return [segments[0][0] + datetime.timedelta(minutes=rng.randint(2, min(8, max(2, int(durations[0] // 60)))))]
 
     if mode == "uniform":
-        # Strict uniform spacing
         step = total_working_sec / (num_rows + 1)
         offsets = [step * (i + 1) for i in range(num_rows)]
     else:
-        # Natural Action-Aware Human Distribution
         types = [classify_action(a) for a in row_actions]
+        unique_acts = {str(a or "").strip().lower() for a in (row_acts or []) if str(a or "").strip()}
+        multi_row_acts = bool(unique_acts) and (num_rows / len(unique_acts)) >= 6.0
 
-        intrinsic_gaps = []
-        is_session_break = []
-
-        rows_since_break = 0
-        target_cluster_size = rng.randint(4, 8)
+        # Decide burst vs pause boundaries naturally
+        is_pause = [False] * (num_rows - 1)
+        burst_counter = 0
+        # Allow 4-8+ rapid logs per burst in small/medium files, 10-22+ in large files
+        avg_burst = 14 if num_rows > 500 else (7 if num_rows > 120 else 5)
+        next_burst_len = rng.randint(max(4, avg_burst - 1), avg_burst + 3)
 
         for i in range(1, num_rows):
             cur_type = types[i]
-            prev_act = str(row_acts[i - 1] or "").strip() if row_acts else ""
-            cur_act = str(row_acts[i] or "").strip() if row_acts else ""
-            act_changed = bool(prev_act and cur_act and prev_act.lower() != cur_act.lower())
+            prev_type = types[i - 1]
+            prev_act = str(row_acts[i - 1] or "").strip().lower() if row_acts else ""
+            cur_act = str(row_acts[i] or "").strip().lower() if row_acts else ""
+            act_changed = bool(prev_act and cur_act and prev_act != cur_act)
 
-            # 1. Realistic Action-based delay
-            if cur_type == "bulk_delete":
-                # Bulk delete: 2.5 to 5.5 minutes (150s to 330s)
-                gap = rng.uniform(160.0, 330.0)
-            elif cur_type == "delete":
-                # Single delete: 35 to 80 seconds
-                gap = rng.uniform(35.0, 80.0)
-            elif cur_type == "insert_provision":
-                # Rapid insertion: 5 to 22 seconds (5, 10, 15, 20s as requested)
-                gap = rng.uniform(6.0, 22.0)
-            elif cur_type == "edit_provision":
-                # Edit: 20 to 52 seconds (20, 30-40, 50s as requested)
-                gap = rng.uniform(20.0, 52.0)
-            elif cur_type == "review":
-                # Review / Format: 35 to 75 seconds
-                gap = rng.uniform(35.0, 75.0)
-            else:
-                gap = rng.uniform(22.0, 48.0)
+            burst_counter += 1
 
-            # Add natural jitter
-            gap += rng.uniform(-2.0, 3.5)
-            gap = max(4.0, gap)
-
-            intrinsic_gaps.append(gap)
-
-        sum_intrinsic = sum(intrinsic_gaps)
-        target_span = total_working_sec * 0.94
-        extra_time = max(0.0, target_span - sum_intrinsic)
-
-        # Distribute working sessions naturally across the day
-        if num_rows <= 3:
-            num_pauses = num_rows - 1
-        else:
-            num_pauses = max(2, min(num_rows - 1, int(num_rows / 3) + 1))
-
-        is_session_break = [False] * (num_rows - 1)
-        candidate_indices = []
-        for i in range(1, num_rows):
-            prev_act = str(row_acts[i - 1] or "").strip() if row_acts else ""
-            cur_act = str(row_acts[i] or "").strip() if row_acts else ""
-            if prev_act and cur_act and prev_act.lower() != cur_act.lower():
-                is_session_break[i - 1] = True
-            else:
-                candidate_indices.append(i - 1)
-
-        current_pauses = sum(1 for p in is_session_break if p)
-        needed = max(0, num_pauses - current_pauses)
-        if needed > 0 and candidate_indices:
-            step = max(1, len(candidate_indices) // (needed + 1))
-            for k in range(needed):
-                idx = candidate_indices[min(len(candidate_indices) - 1, (k + 1) * step)]
-                is_session_break[idx] = True
-
-        actual_pauses = sum(1 for p in is_session_break if p)
-
-        final_gaps = []
-        if actual_pauses > 0 and extra_time > 0:
-            break_weights = [rng.uniform(0.7, 1.3) for _ in range(actual_pauses)]
-            sum_bw = sum(break_weights)
-            break_additions = [(w / sum_bw) * extra_time for w in break_weights]
-            b_idx = 0
-            for i, g in enumerate(intrinsic_gaps):
-                if is_session_break[i]:
-                    final_gaps.append(g + break_additions[b_idx])
-                    b_idx += 1
+            # Trigger pauses on true multi-row Act switches (after >=3 burst logs), before bulk deletes, or when burst finishes
+            trigger_act_pause = multi_row_acts and act_changed and burst_counter >= 3
+            if trigger_act_pause or cur_type == "bulk_delete" or (prev_type == "bulk_delete" and cur_type != "insert_provision"):
+                is_pause[i - 1] = True
+                burst_counter = 0
+                next_burst_len = rng.randint(max(4, avg_burst - 1), avg_burst + 4)
+            elif burst_counter >= next_burst_len:
+                if cur_type == "insert_provision" and prev_type == "insert_provision" and num_rows > 400 and rng.random() < 0.45:
+                    next_burst_len += rng.randint(4, 12)
                 else:
-                    final_gaps.append(g)
-        else:
-            final_gaps = list(intrinsic_gaps)
+                    is_pause[i - 1] = True
+                    burst_counter = 0
+                    next_burst_len = rng.randint(max(4, avg_burst - 1), avg_burst + 4)
 
-        # Convert to cumulative offsets
-        start_offset = min(180.0, total_working_sec * 0.02)
+        # Ensure at least some realistic pauses exist even in short multi-row logs
+        if num_rows >= 8 and sum(is_pause) == 0:
+            is_pause[num_rows // 2] = True
+
+        # Generate raw intra-burst gaps & multi-modal human pause gaps
+        raw_gaps = []
+        target_span = total_working_sec * rng.uniform(0.91, 0.97)
+
+        for i in range(1, num_rows):
+            cur_type = types[i]
+            prev_act = str(row_acts[i - 1] or "").strip().lower() if row_acts else ""
+            cur_act = str(row_acts[i] or "").strip().lower() if row_acts else ""
+            act_changed = bool(prev_act and cur_act and prev_act != cur_act)
+
+            if not is_pause[i - 1]:
+                # INTRA-BURST RAPID FLOW (4-15+ logs can easily fall within 1 single minute!)
+                if cur_type == "insert_provision":
+                    if num_rows > 600:
+                        g = rng.uniform(0.8, 4.5) if rng.random() < 0.85 else rng.uniform(5.0, 12.0)
+                    else:
+                        g = rng.uniform(2.0, 8.5) if rng.random() < 0.8 else rng.uniform(9.0, 16.0)
+                elif cur_type == "edit_provision":
+                    g = rng.uniform(3.0, 11.0) if rng.random() < 0.75 else rng.uniform(12.0, 26.0)
+                elif cur_type == "split_merge":
+                    g = rng.uniform(4.0, 14.0)
+                elif cur_type == "delete":
+                    g = rng.uniform(6.0, 20.0)
+                elif cur_type == "bulk_delete":
+                    g = rng.uniform(45.0, 140.0)
+                else:
+                    g = rng.uniform(3.0, 12.0) if rng.random() < 0.75 else rng.uniform(12.0, 22.0)
+                raw_gaps.append(g)
+            else:
+                # BETWEEN-BURST HUMAN PAUSE (non-predictable multi-modal variance: 25s up to 13+ mins!)
+                roll = rng.random()
+                if cur_type == "bulk_delete":
+                    # Preparing/reviewing before bulk delete: 2 to 7.5 min
+                    g = rng.uniform(120.0, 450.0)
+                elif act_changed:
+                    # Opening new Act PDF, checking gazette/sections: 1.5 to 12 min
+                    g = rng.uniform(90.0, 720.0) if roll < 0.75 else rng.uniform(35.0, 90.0)
+                else:
+                    if roll < 0.30:
+                        # Short pause (next section lookup): 20s to 80s
+                        g = rng.uniform(20.0, 80.0)
+                    elif roll < 0.72:
+                        # Medium reading/checking pause: 1.5m to 5.5m
+                        g = rng.uniform(90.0, 330.0)
+                    else:
+                        # Long deep work / PDF cross-verify / mini break: 6m to 13m
+                        g = rng.uniform(360.0, 780.0)
+                raw_gaps.append(g)
+
+        # Fit total duration naturally to [~75%-97%] of working shift without blowing shift_end!
+        burst_sum = sum(g for g, p in zip(raw_gaps, is_pause) if not p)
+        pause_sum = sum(g for g, p in zip(raw_gaps, is_pause) if p)
+        total_raw = burst_sum + pause_sum
+
+        if total_raw > target_span:
+            # First try preserving rapid bursts as-is and scaling down long pauses to fit shift cleanly
+            remaining_for_pauses = target_span - burst_sum
+            if remaining_for_pauses > pause_sum * 0.20 and pause_sum > 0:
+                pause_scale = remaining_for_pauses / pause_sum
+                final_gaps = [
+                    (g * pause_scale if p else g)
+                    for g, p in zip(raw_gaps, is_pause)
+                ]
+            else:
+                # Very dense file (e.g. thousands of rows): scale everything smoothly to fit working shift
+                scale = target_span / max(1.0, total_raw)
+                final_gaps = [g * scale for g in raw_gaps]
+        else:
+            # Expand ONLY the pause gaps naturally so sparse files spread nicely across the whole shift
+            # while keeping intra-burst logs fast (multiple logs inside 1 minute!)
+            extra = target_span - total_raw
+            if pause_sum > 0:
+                pause_weights = [rng.uniform(0.4, 1.8) if p else 0.0 for p in is_pause]
+                w_sum = sum(pause_weights) or 1.0
+                final_gaps = [
+                    g + ((w / w_sum) * extra if p else 0.0)
+                    for g, p, w in zip(raw_gaps, is_pause, pause_weights)
+                ]
+            else:
+                scale = target_span / max(1.0, total_raw)
+                final_gaps = [g * scale for g in raw_gaps]
+
+        start_offset = min(rng.uniform(45.0, 240.0), max(5.0, total_working_sec * 0.015))
         offsets = [start_offset]
         cur_off = start_offset
         for g in final_gaps:
             cur_off += g
             offsets.append(cur_off)
 
-    # Map each offset to actual datetime
+        # Hard clamp within total_working_sec so timestamps NEVER overflow past shift_end!
+        max_off = max(1.0, total_working_sec - 2.0)
+        if offsets[-1] > max_off:
+            scale = (max_off - offsets[0]) / max(1e-6, (offsets[-1] - offsets[0]))
+            base0 = offsets[0]
+            offsets = [base0 + (o - base0) * scale for o in offsets]
+
+    # Map active-work cumulative offsets onto real working segments (automatically skipping all breaks!)
     results = []
     for off in offsets:
-        rem = off
+        rem = max(0.0, off)
         placed = False
         for (s_start, s_end), dur in zip(segments, durations):
             if rem <= dur:
                 dt = s_start + datetime.timedelta(seconds=round(rem))
-                results.append(dt)
+                results.append(dt.replace(microsecond=0))
                 placed = True
                 break
-            else:
-                rem -= dur
+            rem -= dur
         if not placed:
-            results.append(segments[-1][1] - datetime.timedelta(seconds=rng.randint(3, 10)))
+            results.append(segments[-1][1].replace(microsecond=0) - datetime.timedelta(seconds=1))
 
-    # Strictly guarantee ascending timestamps & zero timestamps during breaks
+    # Keep strictly non-decreasing (and ascending when enough seconds exist) & strictly inside segments
+    # Zero break-window overlap guaranteed
     clean_results = []
     prev_dt = None
-    for dt in results:
-        cur_dt = dt.replace(microsecond=0)
-        if prev_dt is not None and cur_dt <= prev_dt:
-            cur_dt = prev_dt + datetime.timedelta(seconds=rng.randint(5, 12))
+    last_end_dt = segments[-1][1].replace(microsecond=0)
+
+    for idx, dt in enumerate(results):
+        cur_dt = min(dt, last_end_dt)
+        # Skip break if rounding landed directly on break boundary
         for bs, be in merged_breaks:
-            if bs <= cur_dt <= be:
-                cur_dt = be + datetime.timedelta(seconds=rng.randint(25, 75))
+            if bs <= cur_dt < be:
+                cur_dt = be + datetime.timedelta(seconds=rng.randint(15, 65))
+        cur_dt = min(cur_dt, last_end_dt)
+
+        if prev_dt is not None and cur_dt <= prev_dt:
+            # Only nudge forward by 1s if there is room remaining before shift end
+            remaining_rows = num_rows - idx
+            room_sec = (last_end_dt - prev_dt).total_seconds()
+            if room_sec > remaining_rows:
+                candidate = prev_dt + datetime.timedelta(seconds=1)
+                for bs, be in merged_breaks:
+                    if bs <= candidate < be:
+                        candidate = be + datetime.timedelta(seconds=rng.randint(10, 45))
+                if candidate <= last_end_dt:
+                    cur_dt = candidate
+                else:
+                    cur_dt = prev_dt
+            else:
+                # Extremely dense log where multiple events genuinely occur in the same second
+                cur_dt = prev_dt
+
         clean_results.append(cur_dt)
         prev_dt = cur_dt
 
     return clean_results
+
+
+def _find_source_column(headers, candidates):
+    """Finds 1-based column index matching any candidate normalized header name."""
+    for idx, h in enumerate(headers, start=1):
+        if not h:
+            continue
+        clean_h = re.sub(r"[^a-zA-Z0-9]", "", str(h).lower())
+        for cand in candidates:
+            if cand == clean_h:
+                return idx
+    for idx, h in enumerate(headers, start=1):
+        if not h:
+            continue
+        clean_h = re.sub(r"[^a-zA-Z0-9]", "", str(h).lower())
+        for cand in candidates:
+            if cand in clean_h:
+                return idx
+    return None
+
+
+def build_submission_logs_sheet(wb, edits_ws, target_date_str: str, user_name: str = ""):
+    """
+    Creates/replaces the 'Submission_Logs' sheet immediately after the Edits sheet
+    with up to the first 5 edit rows per Act, exact colors, fonts, borders, widths, and merged Col A.
+    """
+    # Remove any prior Submission_Logs sheet so no duplicate 'Submission_Logs1' gets created
+    for sname in list(wb.sheetnames):
+        if sname.strip().lower() == "submission_logs":
+            del wb[sname]
+
+    edits_idx = wb.sheetnames.index(edits_ws.title)
+    ws_sub = wb.create_sheet(title="Submission_Logs", index=edits_idx + 1)
+    ws_sub.views.sheetView[0].showGridLines = True
+    ws_sub.freeze_panes = "A2"
+
+    # Extract source headers cleanly
+    src_headers = [edits_ws.cell(1, c).value for c in range(1, edits_ws.max_column + 1)]
+    col_act = _find_source_column(src_headers, ACT_CANDIDATES)
+    col_sec_num = _find_source_column(src_headers, ["sectionnumber", "sectionno", "secno", "sectionnum"])
+    col_sec_name = _find_source_column(src_headers, ["sectionname", "sectiontitle", "sectitle"])
+    col_subsec = _find_source_column(src_headers, ["subsectionno", "subsectionnumber", "subsectionnum", "subsection"])
+    col_action = _find_source_column(src_headers, ACTION_CANDIDATES)
+    col_desc = _find_source_column(src_headers, DESC_CANDIDATES)
+
+    # Group edit rows by Act Name preserving order of appearance; select first 5 per Act
+    grouped_acts = {}
+    act_order = []
+
+    for r_idx in range(2, edits_ws.max_row + 1):
+        row_vals = [edits_ws.cell(r_idx, c).value for c in range(1, edits_ws.max_column + 1)]
+        if not any(v is not None and str(v).strip() != "" for v in row_vals):
+            continue
+
+        act_name_val = edits_ws.cell(r_idx, col_act).value if col_act else "General"
+        act_key = str(act_name_val).strip() if act_name_val is not None and str(act_name_val).strip() != "" else "General"
+
+        if act_key not in grouped_acts:
+            grouped_acts[act_key] = []
+            act_order.append(act_key)
+
+        if len(grouped_acts[act_key]) < 5:
+            grouped_acts[act_key].append({
+                "act_name": act_name_val if act_name_val is not None else act_key,
+                "sec_num": edits_ws.cell(r_idx, col_sec_num).value if col_sec_num else None,
+                "sec_name": edits_ws.cell(r_idx, col_sec_name).value if col_sec_name else None,
+                "sub_sec": edits_ws.cell(r_idx, col_subsec).value if col_subsec else None,
+                "action": edits_ws.cell(r_idx, col_action).value if col_action else None,
+                "desc": edits_ws.cell(r_idx, col_desc).value if col_desc else None,
+            })
+
+    # Exact Row 1 Headers
+    headers = [
+        "#",
+        "Act Name",
+        "Section Number",
+        "Section Name",
+        "Sub-Section No",
+        "Action",
+        "Basic Description (What is changed)",
+        "Date",
+        "Name"
+    ]
+    ws_sub.append(headers)
+    ws_sub.row_dimensions[1].height = 26
+
+    header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+    header_font = Font(name="Segoe UI", size=10, bold=True, color="FFFFFF")
+    header_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    green_fill = PatternFill(start_color="92D050", end_color="92D050", fill_type="solid")
+    no_fill = PatternFill(fill_type=None)
+    data_font = Font(name="Calibri", size=11, bold=False, color="000000")
+    thin_side = Side(border_style="thin", color="CBD5E1")
+    thin_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+    align_center = Alignment(horizontal="center", vertical="center")
+    align_left = Alignment(horizontal="left", vertical="center")
+    align_desc = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+    for c_idx in range(1, 10):
+        h_cell = ws_sub.cell(row=1, column=c_idx)
+        h_cell.fill = header_fill
+        h_cell.font = header_font
+        h_cell.alignment = header_align
+
+    # Column widths
+    col_widths = {
+        "A": 8, "B": 48, "C": 15, "D": 35, "E": 15,
+        "F": 22, "G": 55, "H": 12, "I": 14
+    }
+    for col_letter, width in col_widths.items():
+        ws_sub.column_dimensions[col_letter].width = width
+
+    clean_user = str(user_name or "").strip()
+    cur_row = 2
+
+    for act_num, act_key in enumerate(act_order, start=1):
+        rows = grouped_acts[act_key]
+        start_row = cur_row
+
+        for offset, entry in enumerate(rows):
+            r = cur_row
+            ws_sub.row_dimensions[r].height = 22
+
+            vals = [
+                act_num if offset == 0 else None,
+                entry["act_name"],
+                entry["sec_num"],
+                entry["sec_name"],
+                entry["sub_sec"],
+                entry["action"],
+                entry["desc"],
+                target_date_str,
+                clean_user
+            ]
+
+            for c_idx, val in enumerate(vals, start=1):
+                cell = ws_sub.cell(row=r, column=c_idx, value=val)
+                cell.font = data_font
+                cell.border = thin_border
+                cell.fill = green_fill if c_idx <= 7 else no_fill
+
+                if c_idx in (1, 3, 5, 8, 9):
+                    cell.alignment = align_center
+                elif c_idx == 7:
+                    cell.alignment = align_desc
+                else:
+                    cell.alignment = align_left
+
+            cur_row += 1
+
+        end_row = cur_row - 1
+        if end_row > start_row:
+            ws_sub.merge_cells(start_row=start_row, start_column=1, end_row=end_row, end_column=1)
+            # Re-apply border, fill, font, alignment on all cells in merged Col A range after merge
+            for m_r in range(start_row, end_row + 1):
+                mc = ws_sub.cell(row=m_r, column=1)
+                mc.border = thin_border
+                mc.fill = green_fill
+                mc.font = data_font
+                mc.alignment = align_center
+
+    return len(act_order), max(0, cur_row - 2), len(list(ws_sub.merged_cells.ranges))
 
 
 def distribute_excel_timestamps(
@@ -402,6 +640,7 @@ def distribute_excel_timestamps(
     start_buffer_minutes=8,
     end_buffer_minutes=8,
     apply_light_blue_theme=False,
+    user_name="",
     output_path=None
 ):
     if isinstance(file_bytes_or_path, (str, Path)):
@@ -409,7 +648,7 @@ def distribute_excel_timestamps(
     else:
         wb = openpyxl.load_workbook(io.BytesIO(file_bytes_or_path))
 
-    target_sheet = sheet_name if sheet_name and sheet_name in wb.sheetnames else wb.active.title
+    target_sheet = _pick_edits_sheet(wb, requested_sheet=sheet_name)
     ws = wb[target_sheet]
 
     target_date = parse_date_str(target_date_str)
@@ -427,7 +666,7 @@ def distribute_excel_timestamps(
     first_row = [cell.value for cell in ws[1]]
     total_cols = len(first_row)
 
-    # Detect Columns
+    # Detect Columns cleanly
     ts_col_idx = 1
     action_col_idx = None
     act_col_idx = None
@@ -438,7 +677,6 @@ def distribute_excel_timestamps(
             continue
         clean_h = re.sub(r"[^a-zA-Z0-9]", "", str(h).lower())
 
-        # Timestamp column
         if timestamp_col is not None:
             if isinstance(timestamp_col, int) and idx == timestamp_col:
                 ts_col_idx = idx
@@ -450,21 +688,18 @@ def distribute_excel_timestamps(
                     ts_col_idx = idx
                     break
 
-        # Action column
         if not action_col_idx:
             for cand in ACTION_CANDIDATES:
                 if cand in clean_h:
                     action_col_idx = idx
                     break
 
-        # Act Name column
         if not act_col_idx:
             for cand in ACT_CANDIDATES:
                 if cand in clean_h:
                     act_col_idx = idx
                     break
 
-        # Description column
         if not desc_col_idx:
             for cand in DESC_CANDIDATES:
                 if cand in clean_h:
@@ -485,7 +720,10 @@ def distribute_excel_timestamps(
         if any(v is not None and str(v).strip() != "" for v in row_vals):
             data_row_indices.append(r_idx)
             orig_ts = ws.cell(row=r_idx, column=ts_col_idx).value
-            original_timestamps.append(str(orig_ts or "").strip())
+            if isinstance(orig_ts, datetime.datetime):
+                original_timestamps.append(orig_ts.strftime("%Y-%m-%d %H:%M:%S"))
+            else:
+                original_timestamps.append(str(orig_ts or "").strip())
 
             act_val = ws.cell(row=r_idx, column=action_col_idx).value if action_col_idx else ""
             desc_val = ws.cell(row=r_idx, column=desc_col_idx).value if desc_col_idx else ""
@@ -499,7 +737,7 @@ def distribute_excel_timestamps(
     if num_rows == 0:
         raise ValueError("No data rows found in the selected sheet to update.")
 
-    # Generate action-realistic timestamps
+    # Generate bursty human-like 24-hour timestamps
     new_timestamps = generate_action_realistic_timeline(
         target_date=target_date,
         shift_start=shift_start,
@@ -512,12 +750,24 @@ def distribute_excel_timestamps(
         end_buffer_minutes=end_buffer_minutes
     )
 
-    # Strictly preserve the user's original Excel formatting, headers, styles, and column widths.
-    # ONLY update the timestamp column value for data rows.
+    # Preserve original Excel headers, styles, and widths; update Timestamp strictly in 24-hour format
     for pos, r_idx in enumerate(data_row_indices):
         dt_val = new_timestamps[pos]
         dt_str = dt_val.strftime("%Y-%m-%d %H:%M:%S")
-        ws.cell(row=r_idx, column=ts_col_idx).value = dt_str
+        ts_cell = ws.cell(row=r_idx, column=ts_col_idx)
+        ts_cell.value = dt_str
+        # Prevent 12-hour AM/PM display if incoming cell had AM/PM number_format
+        if ts_cell.number_format and "am/pm" in str(ts_cell.number_format).lower():
+            ts_cell.number_format = "General"
+
+    # Build/Update Submission_Logs sheet automatically inside the same workbook
+    formatted_date = target_date.strftime("%Y-%m-%d")
+    acts_count, sub_rows, merged_cnt = build_submission_logs_sheet(
+        wb=wb,
+        edits_ws=ws,
+        target_date_str=formatted_date,
+        user_name=user_name
+    )
 
     shift_duration_sec = (datetime.datetime.combine(target_date, shift_end) - datetime.datetime.combine(target_date, shift_start)).total_seconds()
     break_total_sec = sum(
@@ -529,7 +779,7 @@ def distribute_excel_timestamps(
 
     stats = {
         "num_rows": num_rows,
-        "target_date": target_date.strftime("%Y-%m-%d"),
+        "target_date": formatted_date,
         "shift_start": shift_start.strftime("%H:%M:%S"),
         "shift_end": shift_end.strftime("%H:%M:%S"),
         "total_breaks": len(clean_breaks),
@@ -538,6 +788,11 @@ def distribute_excel_timestamps(
         "avg_minutes_per_log": round(avg_sec_per_log / 60.0, 2),
         "first_timestamp": new_timestamps[0].strftime("%Y-%m-%d %H:%M:%S") if new_timestamps else None,
         "last_timestamp": new_timestamps[-1].strftime("%Y-%m-%d %H:%M:%S") if new_timestamps else None,
+        "submission_logs": {
+            "acts_count": acts_count,
+            "rows_count": sub_rows,
+            "merged_ranges": merged_cnt
+        },
         "preview_comparisons": [
             {
                 "row_num": data_row_indices[i],

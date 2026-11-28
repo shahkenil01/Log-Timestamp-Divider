@@ -653,7 +653,7 @@
                 <span class="dropzone-icon-sm">📊</span>
                 <div>
                   <h3 style="font-size: 0.875rem; font-weight: 600; margin-bottom: 2px;">Drag & drop your Excel log or <span style="color: #2563eb; text-decoration: underline;">click to browse</span></h3>
-                  <p style="font-size: 0.72rem; color: var(--gray-500); margin: 0;">Preserves 100% of your original Excel headers, styling & column widths (.xlsx, .xls)</p>
+                  <p style="font-size: 0.72rem; color: var(--gray-500); margin: 0;">Preserves original Edits sheet (24h format) &amp; auto-adds formatted Submission_Logs sheet</p>
                 </div>
               </div>
             </div>
@@ -674,18 +674,19 @@
         <!-- 2. Shift & Break Configuration Card -->
         <div class="card">
           <div class="card-header">
-            <div class="card-title">⚙️ 2. Shift & Break Configuration</div>
+            <div class="card-title">⚙️ 2. Shift & Break Configuration (24-Hour Format)</div>
+            <span style="font-size: 0.68rem; font-weight: 700; color: #0369a1; background: #e0f2fe; padding: 2px 7px; border-radius: 4px;">HH:MM (00:00–23:59)</span>
           </div>
           <div class="card-body">
-            <!-- Shift Start & End in 1 row -->
+            <!-- Shift Start & End in 1 row (strict 24-hour inputs) -->
             <div class="form-row form-group" style="margin-bottom: 10px;">
               <div>
-                <label for="shiftStart">Shift Start Time</label>
-                <input type="time" id="shiftStart" value="09:30">
+                <label for="shiftStart">Shift Start Time (24h)</label>
+                <input type="text" id="shiftStart" class="time-24h mono-cell" value="09:30" placeholder="09:30" maxlength="5" inputmode="numeric">
               </div>
               <div>
-                <label for="shiftEnd">Shift End Time</label>
-                <input type="time" id="shiftEnd" value="18:30">
+                <label for="shiftEnd">Shift End Time (24h)</label>
+                <input type="text" id="shiftEnd" class="time-24h mono-cell" value="18:30" placeholder="18:30" maxlength="5" inputmode="numeric">
               </div>
             </div>
 
@@ -696,12 +697,12 @@
                 <div class="break-card-title" style="font-size: 0.775rem; margin-bottom: 6px;">🍽️ Lunch Break (Zero Logs)</div>
                 <div class="form-row" style="gap: 6px;">
                   <div>
-                    <label for="lunchStart" style="font-size: 0.7rem; margin-bottom: 2px;">Start</label>
-                    <input type="time" id="lunchStart" value="13:00" style="padding: 5px 8px; font-size: 0.8rem;">
+                    <label for="lunchStart" style="font-size: 0.7rem; margin-bottom: 2px;">Start (24h)</label>
+                    <input type="text" id="lunchStart" class="time-24h mono-cell" value="13:00" placeholder="13:00" maxlength="5" inputmode="numeric" style="padding: 5px 8px; font-size: 0.8rem;">
                   </div>
                   <div>
-                    <label for="lunchEnd" style="font-size: 0.7rem; margin-bottom: 2px;">End</label>
-                    <input type="time" id="lunchEnd" value="14:00" style="padding: 5px 8px; font-size: 0.8rem;">
+                    <label for="lunchEnd" style="font-size: 0.7rem; margin-bottom: 2px;">End (24h)</label>
+                    <input type="text" id="lunchEnd" class="time-24h mono-cell" value="14:00" placeholder="14:00" maxlength="5" inputmode="numeric" style="padding: 5px 8px; font-size: 0.8rem;">
                   </div>
                 </div>
               </div>
@@ -717,12 +718,12 @@
                 </div>
                 <div class="form-row" id="break2Inputs" style="opacity: 0.5; pointer-events: none; gap: 6px;">
                   <div>
-                    <label for="break2Start" style="font-size: 0.7rem; margin-bottom: 2px;">Start</label>
-                    <input type="time" id="break2Start" value="16:30" style="padding: 5px 8px; font-size: 0.8rem;">
+                    <label for="break2Start" style="font-size: 0.7rem; margin-bottom: 2px;">Start (24h)</label>
+                    <input type="text" id="break2Start" class="time-24h mono-cell" value="16:30" placeholder="16:30" maxlength="5" inputmode="numeric" style="padding: 5px 8px; font-size: 0.8rem;">
                   </div>
                   <div>
-                    <label for="break2End" style="font-size: 0.7rem; margin-bottom: 2px;">End</label>
-                    <input type="time" id="break2End" value="16:45" style="padding: 5px 8px; font-size: 0.8rem;">
+                    <label for="break2End" style="font-size: 0.7rem; margin-bottom: 2px;">End (24h)</label>
+                    <input type="text" id="break2End" class="time-24h mono-cell" value="16:45" placeholder="16:45" maxlength="5" inputmode="numeric" style="padding: 5px 8px; font-size: 0.8rem;">
                   </div>
                 </div>
               </div>
@@ -1529,8 +1530,33 @@
       updateTimelineVisuals();
     });
 
+    function normalize24hTime(raw, fallback) {
+      const m = String(raw || '').trim().match(/^(\d{1,2}):?(\d{2})$/);
+      if (!m) return fallback;
+      const hh = Math.min(23, Math.max(0, parseInt(m[1], 10)));
+      const mm = Math.min(59, Math.max(0, parseInt(m[2], 10)));
+      return String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+    }
+
+    // Auto-normalize 24h HH:MM fields & keep timeline updated
+    document.querySelectorAll('.time-24h').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const digits = inp.value.replace(/[^0-9]/g, '').slice(0, 4);
+        if (digits.length >= 3 && !inp.value.includes(':')) {
+          inp.value = digits.slice(0, 2) + ':' + digits.slice(2);
+        }
+      });
+      inp.addEventListener('blur', () => {
+        inp.value = normalize24hTime(inp.value, inp.defaultValue || '09:30');
+        updateTimelineVisuals();
+      });
+    });
+
     [shiftStartInput, shiftEndInput, lunchStartInput, lunchEndInput, break2StartInput, break2EndInput].forEach(inp => {
-      inp.addEventListener('change', updateTimelineVisuals);
+      inp.addEventListener('change', () => {
+        inp.value = normalize24hTime(inp.value, inp.defaultValue || '09:30');
+        updateTimelineVisuals();
+      });
     });
 
     function showToast(msg, isError = false) {
@@ -1586,15 +1612,30 @@
     }
 
     function timeToMinutes(tStr) {
-      const parts = tStr.split(':');
+      const clean = normalize24hTime(tStr, '09:30');
+      const parts = clean.split(':');
       return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
     }
 
     function updateTimelineVisuals() {
-      const sStart = timeToMinutes(shiftStartInput.value || '09:30');
-      const sEnd = timeToMinutes(shiftEndInput.value || '18:30');
-      const lStart = timeToMinutes(lunchStartInput.value || '13:00');
-      const lEnd = timeToMinutes(lunchEndInput.value || '14:00');
+      const sVal = normalize24hTime(shiftStartInput.value, '09:30');
+      const eVal = normalize24hTime(shiftEndInput.value, '18:30');
+      const lStartVal = normalize24hTime(lunchStartInput.value, '13:00');
+      const lEndVal = normalize24hTime(lunchEndInput.value, '14:00');
+
+      const sStart = timeToMinutes(sVal);
+      const sEnd = timeToMinutes(eVal);
+      const lStart = timeToMinutes(lStartVal);
+      const lEnd = timeToMinutes(lEndVal);
+
+      const tickS = document.getElementById('tickStart');
+      const tickLS = document.getElementById('tickLunchStart');
+      const tickLE = document.getElementById('tickLunchEnd');
+      const tickE = document.getElementById('tickEnd');
+      if (tickS) tickS.innerText = sVal;
+      if (tickLS) tickLS.innerText = lStartVal;
+      if (tickLE) tickLE.innerText = lEndVal;
+      if (tickE) tickE.innerText = eVal;
 
       const totalShiftMin = Math.max(1, sEnd - sStart);
       let totalBreakMin = Math.max(0, lEnd - lStart);
@@ -1634,16 +1675,17 @@
       const formData = new FormData();
       formData.append('file', currentFile);
       formData.append('target_date', targetDateInput.value);
-      formData.append('shift_start', shiftStartInput.value);
-      formData.append('shift_end', shiftEndInput.value);
-      formData.append('lunch_start', lunchStartInput.value);
-      formData.append('lunch_end', lunchEndInput.value);
+      formData.append('shift_start', normalize24hTime(shiftStartInput.value, '09:30'));
+      formData.append('shift_end', normalize24hTime(shiftEndInput.value, '18:30'));
+      formData.append('lunch_start', normalize24hTime(lunchStartInput.value, '13:00'));
+      formData.append('lunch_end', normalize24hTime(lunchEndInput.value, '14:00'));
       formData.append('break2_enabled', break2Enabled.checked ? 'true' : 'false');
-      formData.append('break2_start', break2StartInput.value);
-      formData.append('break2_end', break2EndInput.value);
+      formData.append('break2_start', normalize24hTime(break2StartInput.value, '16:30'));
+      formData.append('break2_end', normalize24hTime(break2EndInput.value, '16:45'));
       formData.append('timestamp_col', timestampColSelect.value || '');
       formData.append('mode', pacingMode.value);
       formData.append('apply_theme', 'false');
+      formData.append('user_name', userNameInput.value.trim());
 
       try {
         const resp = await fetch('/api/preview', { method: 'POST', body: formData });
@@ -1652,7 +1694,8 @@
 
         const stats = res.stats;
         statWorkHours.innerText = stats.working_hours + 'h';
-        timelinePace.innerText = `Average: ~${stats.avg_minutes_per_log} mins/log`;
+        const subInfo = stats.submission_logs ? ` • +Submission_Logs: ${stats.submission_logs.acts_count} Acts (${stats.submission_logs.rows_count} rows)` : '';
+        timelinePace.innerText = `Average: ~${stats.avg_minutes_per_log} mins/log${subInfo}`;
 
         let rowsHtml = '';
         stats.preview_comparisons.forEach(item => {
@@ -1702,13 +1745,13 @@
       formData.append('file', currentFile);
       formData.append('user_name', uName);
       formData.append('target_date', targetDateInput.value);
-      formData.append('shift_start', shiftStartInput.value);
-      formData.append('shift_end', shiftEndInput.value);
-      formData.append('lunch_start', lunchStartInput.value);
-      formData.append('lunch_end', lunchEndInput.value);
+      formData.append('shift_start', normalize24hTime(shiftStartInput.value, '09:30'));
+      formData.append('shift_end', normalize24hTime(shiftEndInput.value, '18:30'));
+      formData.append('lunch_start', normalize24hTime(lunchStartInput.value, '13:00'));
+      formData.append('lunch_end', normalize24hTime(lunchEndInput.value, '14:00'));
       formData.append('break2_enabled', break2Enabled.checked ? 'true' : 'false');
-      formData.append('break2_start', break2StartInput.value);
-      formData.append('break2_end', break2EndInput.value);
+      formData.append('break2_start', normalize24hTime(break2StartInput.value, '16:30'));
+      formData.append('break2_end', normalize24hTime(break2EndInput.value, '16:45'));
       formData.append('timestamp_col', timestampColSelect.value || '');
       formData.append('mode', pacingMode.value);
       formData.append('apply_theme', 'false');

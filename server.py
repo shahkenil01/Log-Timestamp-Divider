@@ -114,7 +114,8 @@ async def preview_distribution(
     mode: str = Form("natural"),
     start_buffer: int = Form(8),
     end_buffer: int = Form(8),
-    apply_theme: str = Form("false")
+    apply_theme: str = Form("false"),
+    user_name: str = Form("")
 ):
     """Calculates timestamps and returns preview comparisons strictly limited to 50 rows."""
     try:
@@ -134,7 +135,8 @@ async def preview_distribution(
             mode=mode,
             start_buffer_minutes=start_buffer,
             end_buffer_minutes=end_buffer,
-            apply_light_blue_theme=(apply_theme.lower() == "true")
+            apply_light_blue_theme=(apply_theme.lower() == "true"),
+            user_name=user_name.strip()
         )
 
         # Strictly cap preview comparisons to 50 rows max
@@ -191,7 +193,8 @@ async def submit_approval_request(
             mode=mode,
             start_buffer_minutes=start_buffer,
             end_buffer_minutes=end_buffer,
-            apply_light_blue_theme=(apply_theme.lower() == "true")
+            apply_light_blue_theme=(apply_theme.lower() == "true"),
+            user_name=clean_user
         )
 
         req_data = create_approval_request(
