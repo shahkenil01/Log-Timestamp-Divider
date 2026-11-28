@@ -47,7 +47,15 @@ _STORAGE_LOCK = threading.RLock()
 _CLOUD_PUSH_LOCK = threading.Lock()
 _CLOUD_INIT_DONE = False
 _LAST_REQ_SYNC_TS = 0.0
+_LAST_ADMIN_SYNC_TS = 0.0
 _HTTP_SESSION = None
+_CRYPTO_KEY_CACHE = None
+
+# Capture Render/OS env vars present before local .env sync mutates os.environ
+_BOOT_OS_ADMIN = (
+    os.environ.get("ADMIN_USERNAME", "").strip(),
+    os.environ.get("ADMIN_PASSWORD", "").strip(),
+)
 
 
 def _get_http_session():
@@ -145,7 +153,7 @@ def read_env_file() -> dict:
                     continue
                 if "=" in line:
                     k, v = line.split("=", 1)
-                    k = k.strip()
+                    k = k.strip().upper()
                     v = v.strip()
                     if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
                         v = v[1:-1]
@@ -157,7 +165,7 @@ def read_env_file() -> dict:
 
 def write_env_file(updates: dict) -> bool:
     """
-    Updates specific keys in the .env file while preserving comments and structure.
+    Atomically updates specific keys in the .env file while preserving comments and structure.
     Creates .env if it does not exist yet, and updates os.environ immediately so
     changes take effect in the running server with zero restart needed.
     """
@@ -190,14 +198,23 @@ def write_env_file(updates: dict) -> bool:
         if key not in existing_keys:
             new_lines.append(f"{key}={val}\n")
 
+    tmp_path = env_path.with_name(f".{env_path.name}.{secrets.token_hex(4)}.tmp")
     try:
-        with open(env_path, "w", encoding="utf-8") as f:
+        env_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(tmp_path, "w", encoding="utf-8") as f:
             f.writelines(new_lines)
+        os.replace(str(tmp_path), str(env_path))
         # Sync to running process environment immediately
         for key, val in clean_updates.items():
             os.environ[key] = val
         return True
-    except Exception:
+    except Exception as exc:
+        print(f"[EnvWrite] Failed writing {env_path}: {exc}")
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            pass
         return False
 
 
@@ -472,8 +489,81 @@ def _sync_requests_from_cloud(force: bool = False) -> list:
         return local_reqs
 
 
+def _derive_admin_crypto_keys() -> tuple[bytes, bytes]:
+    """Derives domain-separated encryption & MAC keys from .env/Render Master credentials + repo."""
+    global _CRYPTO_KEY_CACHE
+    master_u, master_p = get_master_credentials()
+    repo = get_github_repo()
+    seed = f"actmaster-admin-store-v2|{repo.strip().lower()}|{master_u.strip().lower()}|{master_p.strip()}".encode("utf-8")
+    if _CRYPTO_KEY_CACHE and _CRYPTO_KEY_CACHE[0] == seed:
+        return _CRYPTO_KEY_CACHE[1], _CRYPTO_KEY_CACHE[2]
+    enc_key = hashlib.pbkdf2_hmac("sha256", seed, b"admin-enc-salt-v2", 10000, dklen=32)
+    mac_key = hashlib.pbkdf2_hmac("sha256", seed, b"admin-mac-salt-v2", 10000, dklen=32)
+    _CRYPTO_KEY_CACHE = (seed, enc_key, mac_key)
+    return enc_key, mac_key
+
+
+def _sha256_ctr_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
+    out = bytearray(len(data))
+    offset = 0
+    counter = 0
+    while offset < len(data):
+        block = hashlib.sha256(key + nonce + counter.to_bytes(8, "big")).digest()
+        take = min(len(block), len(data) - offset)
+        for i in range(take):
+            out[offset + i] = data[offset + i] ^ block[i]
+        offset += take
+        counter += 1
+    return bytes(out)
+
+
+def _encrypt_admin_store(payload_obj: dict) -> str:
+    """Authenticated encryption (SHA256-CTR + Encrypt-then-MAC HMAC-SHA256) for cloud admin storage."""
+    enc_key, mac_key = _derive_admin_crypto_keys()
+    nonce = secrets.token_bytes(16)
+    plain = json.dumps(payload_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    cipher = _sha256_ctr_xor(enc_key, nonce, plain)
+    mac = hmac.new(mac_key, nonce + cipher, hashlib.sha256).hexdigest()
+    n_b64 = base64.urlsafe_b64encode(nonce).decode("utf-8")
+    c_b64 = base64.urlsafe_b64encode(cipher).decode("utf-8")
+    return f"v2.{n_b64}.{c_b64}.{mac}"
+
+
+def _decrypt_admin_store(token_str: str):
+    """Verifies HMAC and decrypts encrypted cloud admin payload."""
+    if not token_str or not isinstance(token_str, str) or not token_str.startswith("v2."):
+        return None
+    parts = token_str.split(".")
+    if len(parts) != 4:
+        return None
+    try:
+        nonce = base64.urlsafe_b64decode(parts[1].encode("utf-8"))
+        cipher = base64.urlsafe_b64decode(parts[2].encode("utf-8"))
+        sig = parts[3]
+        enc_key, mac_key = _derive_admin_crypto_keys()
+        expected_mac = hmac.new(mac_key, nonce + cipher, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected_mac):
+            return None
+        plain = _sha256_ctr_xor(enc_key, nonce, cipher)
+        obj = json.loads(plain.decode("utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def _read_local_config_dict() -> dict:
+    if not CONFIG_FILE.exists():
+        return {}
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 def init_storage():
-    """Ensure data directories exist and ALWAYS sync cloud history on startup regardless of file size."""
+    """Ensure data directories exist and sync requests, encrypted admin accounts, and releases on boot."""
     global _CLOUD_INIT_DONE
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     FILES_DIR.mkdir(parents=True, exist_ok=True)
@@ -493,15 +583,15 @@ def init_storage():
                 # Mark first to avoid recursive loops during initial sync
                 _CLOUD_INIT_DONE = True
 
-                # 1. Always merge Requests from GitHub Cloud on boot (even if requests.json already exists in Git)
+                # 1. Always merge Requests from GitHub Cloud on boot
                 merged_reqs = _sync_requests_from_cloud(force=True)
                 if merged_reqs:
                     print(f"[Storage] Synced {len(merged_reqs)} historical requests from GitHub Cloud!")
 
-                # 2. Keep admin_config.json clean (normal/sub-admin credentials live strictly in .env)
-                clean_cfg = {"admins": []}
-                with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                    json.dump(clean_cfg, f, indent=2, ensure_ascii=False)
+                # 2. Sync encrypted Normal & Sub-Admin accounts between .env and data-store (no plaintext passwords in GitHub!)
+                synced_admins = _sync_admins_from_cloud(force=True)
+                if synced_admins:
+                    print(f"[Storage] Synced {len(synced_admins)} admin account(s) (.env + Encrypted Cloud)!")
 
                 # 3. Sync Releases Metadata from GitHub Cloud if local cache empty
                 if not RELEASES_FILE.exists() or RELEASES_FILE.stat().st_size <= 4:
@@ -514,7 +604,7 @@ def init_storage():
                         with open(RELEASES_FILE, "w", encoding="utf-8") as f:
                             json.dump([], f, indent=2)
 
-                # Auto clean local Excel cache older than 7 days (cloud keeps full archive)
+                # Auto clean local Excel cache older than 7 days
                 cleanup_old_files(max_age_hours=168)
 
 
@@ -534,27 +624,13 @@ def cleanup_old_files(max_age_hours=168):
 
 
 def get_config():
-    init_storage()
-    with _STORAGE_LOCK:
-        try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    data.pop("master", None)
-                    return data
-        except Exception:
-            pass
-    return {"admins": []}
+    return {"admins": list_all_admins()}
 
 
 def save_config(cfg):
-    init_storage()
+    admins = cfg.get("admins", []) if isinstance(cfg, dict) else []
     with _STORAGE_LOCK:
-        clean_cfg = dict(cfg) if isinstance(cfg, dict) else {"admins": []}
-        clean_cfg.pop("master", None)
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(clean_cfg, f, indent=2, ensure_ascii=False)
-        github_push_cloud_file("admin_config.json", clean_cfg, "Update admin config")
+        _save_admins_everywhere(admins, "Update encrypted admin store")
 
 
 # =============================================================================
@@ -630,40 +706,58 @@ def _verify_session_token(token: str, required_type: str = None) -> bool:
     return False
 
 
+def _parse_admin_accounts_list(raw_accounts: str) -> list:
+    if not raw_accounts:
+        return []
+    try:
+        parsed = json.loads(raw_accounts)
+        if isinstance(parsed, list):
+            return _normalize_admin_list(parsed)
+    except Exception:
+        pass
+    return []
+
+
+def _normalize_admin_list(admins: list) -> list:
+    clean_list = []
+    seen = set()
+    for idx, item in enumerate(admins or []):
+        if not isinstance(item, dict):
+            continue
+        u = str(item.get("username") or "").strip()
+        p = str(item.get("password") or "").strip()
+        if not u or not p or u.lower() in seen:
+            continue
+        seen.add(u.lower())
+        entry = {
+            "id": str(item.get("id") or f"adm_{idx + 1}"),
+            "username": u,
+            "password": p,
+            "name": str(item.get("name") or u).strip(),
+            "created_at": item.get("created_at") or "From .env",
+        }
+        if item.get("updated_at"):
+            entry["updated_at"] = item["updated_at"]
+        clean_list.append(entry)
+    return clean_list
+
+
+def _compute_env_admin_sig(env_u: str, env_p: str, env_n: str, raw_accounts: str) -> str:
+    raw = f"{env_u}|{env_p}|{env_n}|{raw_accounts}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def _load_admins_from_env() -> list:
     """
     Loads ALL normal & sub-admin accounts directly from .env (with OS env fallback).
     Supports ADMIN_ACCOUNTS JSON list and primary ADMIN_USERNAME/ADMIN_PASSWORD/ADMIN_NAME.
     """
-    admins = []
-    seen_usernames = set()
-
     env_file_map = read_env_file()
     raw_accounts = get_env_value("ADMIN_ACCOUNTS", "").strip()
     has_accounts_key = ("ADMIN_ACCOUNTS" in env_file_map) or ("ADMIN_ACCOUNTS" in os.environ)
 
-    if raw_accounts:
-        try:
-            parsed = json.loads(raw_accounts)
-            if isinstance(parsed, list):
-                for idx, item in enumerate(parsed):
-                    if not isinstance(item, dict):
-                        continue
-                    u = str(item.get("username") or "").strip()
-                    p = str(item.get("password") or "").strip()
-                    if not u or not p or u.lower() in seen_usernames:
-                        continue
-                    seen_usernames.add(u.lower())
-                    admins.append({
-                        "id": str(item.get("id") or f"adm_{idx + 1}"),
-                        "username": u,
-                        "password": p,
-                        "name": str(item.get("name") or u).strip(),
-                        "created_at": item.get("created_at") or "From .env",
-                        **({"updated_at": item["updated_at"]} if item.get("updated_at") else {})
-                    })
-        except Exception:
-            pass
+    admins = _parse_admin_accounts_list(raw_accounts)
+    seen_usernames = {a["username"].lower() for a in admins}
 
     # Include primary ADMIN_USERNAME / ADMIN_PASSWORD from .env if set and not yet listed
     env_u = get_env_value("ADMIN_USERNAME", "").strip()
@@ -682,25 +776,15 @@ def _load_admins_from_env() -> list:
     return admins
 
 
-def _save_admins_to_env(admins: list) -> None:
-    """
-    Auto-saves all normal & sub-admin accounts directly into .env whenever created,
-    edited, or deleted. Never modifies MASTER_USERNAME / MASTER_PASSWORD.
-    """
-    clean_list = []
-    for a in admins:
-        clean_list.append({
-            "id": str(a.get("id") or ("adm_" + secrets.token_hex(4))),
-            "username": str(a.get("username") or "").strip(),
-            "password": str(a.get("password") or "").strip(),
-            "name": str(a.get("name") or a.get("username") or "").strip(),
-            "created_at": a.get("created_at") or get_current_ist_str(),
-            **({"updated_at": a["updated_at"]} if a.get("updated_at") else {})
-        })
-
-    updates = {
-        "ADMIN_ACCOUNTS": json.dumps(clean_list, separators=(",", ":"), ensure_ascii=False)
-    }
+def _write_admins_local_env_and_cfg(
+    clean_list: list,
+    updated_at: str,
+    cloud_synced: bool,
+    os_primary_snap: dict | None = None,
+) -> dict:
+    """Writes admin accounts to .env + os.environ and stores encrypted metadata locally (no plaintext)."""
+    accts_json = json.dumps(clean_list, separators=(",", ":"), ensure_ascii=False)
+    updates = {"ADMIN_ACCOUNTS": accts_json}
     if clean_list:
         updates["ADMIN_USERNAME"] = clean_list[0]["username"]
         updates["ADMIN_PASSWORD"] = clean_list[0]["password"]
@@ -711,7 +795,230 @@ def _save_admins_to_env(admins: list) -> None:
         updates["ADMIN_NAME"] = ""
 
     if not write_env_file(updates):
-        raise RuntimeError("Failed to save admin credentials to .env file.")
+        # Keep os.environ updated even if filesystem is read-only
+        for k, v in updates.items():
+            os.environ[k] = v
+
+    snap = os_primary_snap or {"username": _BOOT_OS_ADMIN[0], "password": _BOOT_OS_ADMIN[1]}
+    payload = {
+        "version": 2,
+        "initialized": True,
+        "accounts": clean_list,
+        "os_primary": snap,
+        "updated_at": updated_at,
+    }
+    enc_str = _encrypt_admin_store(payload)
+    env_sig = _compute_env_admin_sig(
+        updates["ADMIN_USERNAME"],
+        updates["ADMIN_PASSWORD"],
+        updates["ADMIN_NAME"],
+        accts_json,
+    )
+    local_cfg = {
+        "version": 2,
+        "encrypted": enc_str,
+        "updated_at": updated_at,
+        "env_sig": env_sig,
+        "cloud_synced": cloud_synced,
+        "admins": [],
+    }
+    try:
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(local_cfg, f, indent=2, ensure_ascii=False)
+    except Exception as exc:
+        print(f"[Storage] Warning writing local CONFIG_FILE: {exc}")
+
+    return {
+        "version": 2,
+        "encrypted": enc_str,
+        "updated_at": updated_at,
+        "admins": [],
+    }
+
+
+def _save_admins_everywhere(admins: list, commit_msg: str = "Update encrypted admin store") -> bool:
+    """
+    Auto-saves all normal & sub-admin accounts directly into .env + os.environ AND pushes
+    an authenticated-encrypted backup synchronously to GitHub data-store (survives Render restarts).
+    Never modifies MASTER_USERNAME / MASTER_PASSWORD.
+    """
+    global _LAST_ADMIN_SYNC_TS
+    clean_list = []
+    seen = set()
+    for a in admins or []:
+        if not isinstance(a, dict):
+            continue
+        u = str(a.get("username") or "").strip()
+        p = str(a.get("password") or "").strip()
+        if not u or not p or u.lower() in seen:
+            continue
+        seen.add(u.lower())
+        entry = {
+            "id": str(a.get("id") or ("adm_" + secrets.token_hex(4))),
+            "username": u,
+            "password": p,
+            "name": str(a.get("name") or u).strip(),
+            "created_at": a.get("created_at") or get_current_ist_str(),
+        }
+        if a.get("updated_at"):
+            entry["updated_at"] = a["updated_at"]
+        clean_list.append(entry)
+
+    now_ts = get_current_ist_str()
+    cloud_doc = _write_admins_local_env_and_cfg(clean_list, now_ts, cloud_synced=False)
+
+    token = get_github_token()
+    repo = get_github_repo()
+    if token and repo:
+        cloud_ok = github_push_cloud_file("admin_config.json", cloud_doc, commit_msg)
+        if cloud_ok:
+            cfg_now = _read_local_config_dict()
+            cfg_now["cloud_synced"] = True
+            try:
+                with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                    json.dump(cfg_now, f, indent=2, ensure_ascii=False)
+            except Exception:
+                pass
+            _LAST_ADMIN_SYNC_TS = time.time()
+        return cloud_ok
+
+    _LAST_ADMIN_SYNC_TS = time.time()
+    return False
+
+
+def _save_admins_to_env(admins: list) -> None:
+    _save_admins_everywhere(admins, "Update encrypted admin store")
+
+
+def _sync_admins_from_cloud(force: bool = False) -> list:
+    """
+    Keeps Normal & Sub-Admins synchronized between .env and encrypted cloud backup (data-store).
+    - Survives Render restarts/redeploys automatically.
+    - Detects manual edits to local .env on disk and preserves them.
+    - Migrates any legacy unencrypted admin_config.json to encrypted format.
+    """
+    global _LAST_ADMIN_SYNC_TS
+    with _STORAGE_LOCK:
+        now = time.time()
+        if not force and _LAST_ADMIN_SYNC_TS > 0 and (now - _LAST_ADMIN_SYNC_TS) < 15.0:
+            return _load_admins_from_env()
+
+        env_file_map = read_env_file()
+        has_accounts_key = "ADMIN_ACCOUNTS" in env_file_map
+        raw_env_accounts = env_file_map.get("ADMIN_ACCOUNTS", "").strip()
+        env_u_file = env_file_map.get("ADMIN_USERNAME", "").strip()
+        env_p_file = env_file_map.get("ADMIN_PASSWORD", "").strip()
+        env_n_file = env_file_map.get("ADMIN_NAME", "").strip()
+
+        local_cfg = _read_local_config_dict()
+        saved_sig = str(local_cfg.get("env_sig") or "")
+        cur_sig = _compute_env_admin_sig(env_u_file, env_p_file, env_n_file, raw_env_accounts)
+
+        # Honor manual edits made directly to local .env file on disk
+        if saved_sig and cur_sig != saved_sig:
+            manual_accts = _parse_admin_accounts_list(raw_env_accounts)
+            prev_dec = _decrypt_admin_store(local_cfg.get("encrypted", "")) or {}
+            prev_accts = _normalize_admin_list(prev_dec.get("accounts") or [])
+            if has_accounts_key and manual_accts == prev_accts and env_u_file and env_p_file:
+                if manual_accts:
+                    manual_accts[0]["username"] = env_u_file
+                    manual_accts[0]["password"] = env_p_file
+                    manual_accts[0]["name"] = env_n_file or env_u_file
+                else:
+                    manual_accts = [{
+                        "id": "adm_primary",
+                        "username": env_u_file,
+                        "password": env_p_file,
+                        "name": env_n_file or env_u_file,
+                        "created_at": "From .env",
+                    }]
+            elif not has_accounts_key:
+                manual_accts = _load_admins_from_env()
+            _save_admins_everywhere(manual_accts, "Sync manual .env admin update")
+            return manual_accts
+
+        token = get_github_token()
+        repo = get_github_repo()
+        cloud_doc = github_pull_cloud_file("admin_config.json") if (token and repo) else None
+
+        if isinstance(cloud_doc, dict):
+            if cloud_doc.get("encrypted"):
+                dec = _decrypt_admin_store(cloud_doc.get("encrypted", ""))
+                if dec is not None:
+                    cloud_accounts = _normalize_admin_list(dec.get("accounts") or [])
+                    cloud_ts = str(cloud_doc.get("updated_at") or dec.get("updated_at") or "")
+                    os_snap = dec.get("os_primary") or {}
+
+                    # If Render/OS env vars were updated by user in Render Dashboard, reflect it
+                    if (
+                        not has_accounts_key
+                        and _BOOT_OS_ADMIN[0]
+                        and _BOOT_OS_ADMIN[1]
+                        and (_BOOT_OS_ADMIN[0] != os_snap.get("username", "") or _BOOT_OS_ADMIN[1] != os_snap.get("password", ""))
+                    ):
+                        boot_u_low = _BOOT_OS_ADMIN[0].lower()
+                        if boot_u_low not in {a["username"].lower() for a in cloud_accounts}:
+                            cloud_accounts.insert(0, {
+                                "id": "adm_primary",
+                                "username": _BOOT_OS_ADMIN[0],
+                                "password": _BOOT_OS_ADMIN[1],
+                                "name": os.environ.get("ADMIN_NAME", "Shift Admin").strip() or "Shift Admin",
+                                "created_at": "From Render Env",
+                            })
+
+                    local_ts = str(local_cfg.get("updated_at") or "")
+                    local_unsynced = (local_cfg.get("cloud_synced") is False) and bool(local_ts)
+                    if not has_accounts_key or (not local_unsynced and cloud_ts >= local_ts):
+                        _write_admins_local_env_and_cfg(
+                            cloud_accounts,
+                            cloud_ts or get_current_ist_str(),
+                            cloud_synced=True,
+                            os_primary_snap=os_snap,
+                        )
+                        _LAST_ADMIN_SYNC_TS = time.time()
+                        return cloud_accounts
+                    else:
+                        local_now = _load_admins_from_env()
+                        _save_admins_everywhere(local_now, "Sync local .env admins to encrypted cloud")
+                        return local_now
+
+            # One-time migration from legacy unencrypted admin_config.json on data-store
+            legacy_list = cloud_doc.get("admins")
+            if isinstance(legacy_list, list) and len(legacy_list) > 0:
+                merged = _normalize_admin_list(legacy_list)
+                cur_env_admins = _load_admins_from_env()
+                existing_low = {a["username"].lower() for a in merged}
+                for adm in reversed(cur_env_admins):
+                    if adm["username"].lower() not in existing_low:
+                        merged.insert(0, adm)
+                        existing_low.add(adm["username"].lower())
+                _save_admins_everywhere(merged, "Migrate admin accounts to encrypted store")
+                return merged
+
+            # Cloud admin_config.json exists but had no encrypted payload yet
+            local_now = _load_admins_from_env()
+            if local_now:
+                _save_admins_everywhere(local_now, "Initialize encrypted admin store")
+            else:
+                _LAST_ADMIN_SYNC_TS = time.time()
+            return local_now
+
+        # Offline or GitHub unreachable fallback
+        if not has_accounts_key and local_cfg.get("encrypted"):
+            dec = _decrypt_admin_store(local_cfg.get("encrypted", ""))
+            if dec is not None:
+                restored = _normalize_admin_list(dec.get("accounts") or [])
+                _write_admins_local_env_and_cfg(
+                    restored,
+                    str(local_cfg.get("updated_at") or get_current_ist_str()),
+                    cloud_synced=bool(local_cfg.get("cloud_synced", False)),
+                    os_primary_snap=dec.get("os_primary"),
+                )
+                return restored
+
+        if not token or not repo:
+            _LAST_ADMIN_SYNC_TS = time.time()
+        return _load_admins_from_env()
 
 
 def get_admin_credentials() -> tuple[str, str, str]:
@@ -727,8 +1034,15 @@ def verify_admin_login(username, password):
     u_clean = str(username or "").strip().lower()
     p_clean = str(password or "").strip()
 
-    # 1. Check all Normal & Sub-Admin credentials stored in .env
-    for adm in _load_admins_from_env():
+    # 1. Check local .env Normal & Sub-Admin credentials; if not found, pull latest cloud sync once
+    admins = _load_admins_from_env()
+    for adm in admins:
+        if adm.get("username", "").strip().lower() == u_clean and adm.get("password", "") == p_clean:
+            token = _issue_session_token("admin", adm.get("username"), adm.get("name"))
+            return True, token, adm
+
+    synced_admins = _sync_admins_from_cloud(force=False)
+    for adm in synced_admins:
         if adm.get("username", "").strip().lower() == u_clean and adm.get("password", "") == p_clean:
             token = _issue_session_token("admin", adm.get("username"), adm.get("name"))
             return True, token, adm
@@ -778,22 +1092,24 @@ def is_valid_master_token(token):
 
 
 # =============================================================================
-# NORMAL & SUB-ADMIN CREDENTIALS MANAGEMENT (.env AUTO-SYNC, MASTER ONLY)
+# NORMAL & SUB-ADMIN CREDENTIALS MANAGEMENT (.env + ENCRYPTED CLOUD, MASTER ONLY)
 # =============================================================================
 
 def list_all_admins():
+    init_storage()
     with _STORAGE_LOCK:
-        return _load_admins_from_env()
+        return _sync_admins_from_cloud(force=False)
 
 
 def add_admin_account(username, password, name=""):
+    init_storage()
     u_clean = str(username or "").strip()
     p_clean = str(password or "").strip()
     if not u_clean or not p_clean:
         raise ValueError("Username and Password are required.")
 
     with _STORAGE_LOCK:
-        admins = _load_admins_from_env()
+        admins = _sync_admins_from_cloud(force=True)
         for adm in admins:
             if adm.get("username", "").strip().lower() == u_clean.lower():
                 raise ValueError(f"Admin username '{u_clean}' already exists.")
@@ -806,18 +1122,19 @@ def add_admin_account(username, password, name=""):
             "created_at": get_current_ist_str()
         }
         admins.append(new_adm)
-        _save_admins_to_env(admins)
+        _save_admins_everywhere(admins, f"Add admin account: {u_clean}")
         return new_adm
 
 
 def update_admin_account(admin_id, username, password, name=""):
+    init_storage()
     u_clean = str(username or "").strip()
     p_clean = str(password or "").strip()
     if not u_clean or not p_clean:
         raise ValueError("Username and Password are required.")
 
     with _STORAGE_LOCK:
-        admins = _load_admins_from_env()
+        admins = _sync_admins_from_cloud(force=True)
         found = None
         for adm in admins:
             if adm["id"] == admin_id:
@@ -837,18 +1154,19 @@ def update_admin_account(admin_id, username, password, name=""):
             found["name"] = str(name).strip()
         found["updated_at"] = get_current_ist_str()
 
-        _save_admins_to_env(admins)
+        _save_admins_everywhere(admins, f"Update admin account: {u_clean}")
         return found
 
 
 def delete_admin_account(admin_id):
+    init_storage()
     with _STORAGE_LOCK:
-        admins = _load_admins_from_env()
+        admins = _sync_admins_from_cloud(force=True)
         new_admins = [a for a in admins if a["id"] != admin_id]
         if len(new_admins) == len(admins):
             raise ValueError("Admin account not found.")
 
-        _save_admins_to_env(new_admins)
+        _save_admins_everywhere(new_admins, f"Delete admin account: {admin_id}")
         return True
 
 

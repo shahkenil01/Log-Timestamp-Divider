@@ -1137,7 +1137,7 @@
           <!-- TAB 1: NORMAL & SUB-ADMIN ACCOUNTS -->
           <div id="masterTabAdmins">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 10px; flex-wrap: wrap;">
-              <span style="font-size: 0.8rem; color: var(--gray-600);">Normal &amp; Sub-Admins listed here auto-save directly to <code>.env</code> (Master Admin stays private in <code>.env</code>).</span>
+              <span style="font-size: 0.8rem; color: var(--gray-600);">Normal &amp; Sub-Admins auto-save to <code>.env</code> + encrypted cloud store (survives restarts; Master stays private in <code>.env</code>).</span>
               <button class="btn btn-primary" style="width: auto; padding: 6px 14px; font-size: 0.78rem;" id="btnOpenAddAdmin">
                 ➕ Add New Admin
               </button>
@@ -2137,20 +2137,34 @@
         formData.append('admin_id', aId);
       }
 
+      btnSaveAdminAccount.disabled = true;
+      const origLabel = btnSaveAdminAccount.innerText;
+      btnSaveAdminAccount.innerText = 'Saving...';
+
       try {
         const resp = await fetch(url, {
           method: 'POST',
           headers: { 'X-Master-Token': masterToken },
           body: formData
         });
+        if (resp.status === 401) {
+          masterToken = null;
+          localStorage.removeItem('divider_master_token');
+          showMasterLogin();
+          showToast('Master session expired. Please login again.', true);
+          return;
+        }
         const res = await resp.json();
         if (!res.success) throw new Error(res.error || 'Failed to save admin account');
 
-        showToast(aId ? 'Admin updated & auto-saved to .env!' : 'New admin added & auto-saved to .env!');
+        showToast(aId ? 'Admin updated & saved (.env + Cloud)!' : 'New admin added & saved (.env + Cloud)!');
         adminFormCard.style.display = 'none';
         loadMasterAdmins();
       } catch (err) {
         showToast(err.message, true);
+      } finally {
+        btnSaveAdminAccount.disabled = false;
+        btnSaveAdminAccount.innerText = origLabel;
       }
     });
 
