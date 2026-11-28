@@ -146,7 +146,9 @@ def read_env_file() -> dict:
                 if "=" in line:
                     k, v = line.split("=", 1)
                     k = k.strip()
-                    v = v.strip().strip("'\"")
+                    v = v.strip()
+                    if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+                        v = v[1:-1]
                     result[k] = v
     except Exception:
         pass
@@ -231,7 +233,7 @@ def get_env_value(key: str, default: str = "") -> str:
     with OS environment fallback (for cloud hosts like Render).
     """
     env_data = read_env_file()
-    if key in env_data and env_data[key] != "":
+    if key in env_data:
         return env_data[key]
     os_val = os.environ.get(key, "").strip()
     if os_val:
@@ -496,26 +498,8 @@ def init_storage():
                 if merged_reqs:
                     print(f"[Storage] Synced {len(merged_reqs)} historical requests from GitHub Cloud!")
 
-                # 2. Always merge Admin Config from GitHub Cloud on boot
-                local_cfg = {}
-                if CONFIG_FILE.exists():
-                    try:
-                        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                            local_cfg = json.load(f) or {}
-                    except Exception:
-                        local_cfg = {}
-                local_admins = local_cfg.get("admins", []) if isinstance(local_cfg.get("admins"), list) else []
-
-                cloud_cfg = github_pull_cloud_file("admin_config.json")
-                if isinstance(cloud_cfg, dict) and isinstance(cloud_cfg.get("admins"), list):
-                    adm_map = {a.get("id"): a for a in cloud_cfg["admins"] if isinstance(a, dict) and a.get("id")}
-                    for a in local_admins:
-                        if isinstance(a, dict) and a.get("id"):
-                            adm_map[a["id"]] = a
-                    local_admins = list(adm_map.values())
-                    print(f"[Storage] Synced {len(local_admins)} admin config account(s) from GitHub Cloud!")
-
-                clean_cfg = {"admins": local_admins}
+                # 2. Keep admin_config.json clean (normal/sub-admin credentials live strictly in .env)
+                clean_cfg = {"admins": []}
                 with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                     json.dump(clean_cfg, f, indent=2, ensure_ascii=False)
 
@@ -577,15 +561,23 @@ def save_config(cfg):
 # AUTHENTICATION (.env EXCLUSIVE + STATELESS HMAC SESSIONS)
 # =============================================================================
 
-def _get_session_hmac_key() -> bytes:
-    """Derives session signing key dynamically from .env credentials so restarts keep sessions valid."""
-    seed = "|".join([
-        get_env_value("SESSION_SECRET", ""),
-        get_env_value("MASTER_USERNAME", ""),
-        get_env_value("MASTER_PASSWORD", ""),
-        get_env_value("ADMIN_USERNAME", ""),
-        get_env_value("ADMIN_PASSWORD", ""),
-    ])
+def _get_session_hmac_key(sess_type: str = "admin") -> bytes:
+    """Derives role-scoped session signing key from .env so admin changes never log out Master."""
+    if sess_type == "master":
+        seed = "|".join([
+            "master",
+            get_env_value("SESSION_SECRET", ""),
+            get_env_value("MASTER_USERNAME", ""),
+            get_env_value("MASTER_PASSWORD", ""),
+        ])
+    else:
+        seed = "|".join([
+            "admin",
+            get_env_value("SESSION_SECRET", ""),
+            get_env_value("ADMIN_USERNAME", ""),
+            get_env_value("ADMIN_PASSWORD", ""),
+            get_env_value("ADMIN_ACCOUNTS", ""),
+        ])
     return hashlib.sha256(seed.encode("utf-8")).digest()
 
 
@@ -599,7 +591,7 @@ def _issue_session_token(sess_type: str, username: str, name: str, ttl_days: int
         "j": secrets.token_hex(6)
     }
     payload_b64 = base64.urlsafe_b64encode(json.dumps(payload_obj, separators=(",", ":")).encode("utf-8")).decode("utf-8")
-    sig = hmac.new(_get_session_hmac_key(), payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    sig = hmac.new(_get_session_hmac_key(sess_type), payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
     token = f"{payload_b64}.{sig}"
     ACTIVE_SESSIONS[token] = {"type": sess_type, "username": username, "name": name, "expires": expires}
     return token
@@ -614,13 +606,16 @@ def _verify_session_token(token: str, required_type: str = None) -> bool:
     if "." in clean:
         try:
             payload_b64, sig = clean.split(".", 1)
-            expected_sig = hmac.new(_get_session_hmac_key(), payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
+            payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("utf-8")).decode("utf-8"))
+            tok_type = payload.get("t")
+            if tok_type not in ("master", "admin"):
+                return False
+            if required_type and tok_type != required_type:
+                return False
+            expected_sig = hmac.new(_get_session_hmac_key(tok_type), payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
             if not hmac.compare_digest(sig, expected_sig):
                 return False
-            payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("utf-8")).decode("utf-8"))
             if payload.get("exp", 0) <= time.time():
-                return False
-            if required_type and payload.get("t") != required_type:
                 return False
             return True
         except Exception:
@@ -635,11 +630,92 @@ def _verify_session_token(token: str, required_type: str = None) -> bool:
     return False
 
 
+def _load_admins_from_env() -> list:
+    """
+    Loads ALL normal & sub-admin accounts directly from .env (with OS env fallback).
+    Supports ADMIN_ACCOUNTS JSON list and primary ADMIN_USERNAME/ADMIN_PASSWORD/ADMIN_NAME.
+    """
+    admins = []
+    seen_usernames = set()
+
+    env_file_map = read_env_file()
+    raw_accounts = get_env_value("ADMIN_ACCOUNTS", "").strip()
+    has_accounts_key = ("ADMIN_ACCOUNTS" in env_file_map) or ("ADMIN_ACCOUNTS" in os.environ)
+
+    if raw_accounts:
+        try:
+            parsed = json.loads(raw_accounts)
+            if isinstance(parsed, list):
+                for idx, item in enumerate(parsed):
+                    if not isinstance(item, dict):
+                        continue
+                    u = str(item.get("username") or "").strip()
+                    p = str(item.get("password") or "").strip()
+                    if not u or not p or u.lower() in seen_usernames:
+                        continue
+                    seen_usernames.add(u.lower())
+                    admins.append({
+                        "id": str(item.get("id") or f"adm_{idx + 1}"),
+                        "username": u,
+                        "password": p,
+                        "name": str(item.get("name") or u).strip(),
+                        "created_at": item.get("created_at") or "From .env",
+                        **({"updated_at": item["updated_at"]} if item.get("updated_at") else {})
+                    })
+        except Exception:
+            pass
+
+    # Include primary ADMIN_USERNAME / ADMIN_PASSWORD from .env if set and not yet listed
+    env_u = get_env_value("ADMIN_USERNAME", "").strip()
+    env_p = get_env_value("ADMIN_PASSWORD", "").strip()
+    env_n = get_env_value("ADMIN_NAME", "Shift Admin").strip() or "Shift Admin"
+
+    if env_u and env_p and (not has_accounts_key or env_u.lower() not in seen_usernames):
+        admins.insert(0, {
+            "id": "adm_primary",
+            "username": env_u,
+            "password": env_p,
+            "name": env_n,
+            "created_at": "From .env"
+        })
+
+    return admins
+
+
+def _save_admins_to_env(admins: list) -> None:
+    """
+    Auto-saves all normal & sub-admin accounts directly into .env whenever created,
+    edited, or deleted. Never modifies MASTER_USERNAME / MASTER_PASSWORD.
+    """
+    clean_list = []
+    for a in admins:
+        clean_list.append({
+            "id": str(a.get("id") or ("adm_" + secrets.token_hex(4))),
+            "username": str(a.get("username") or "").strip(),
+            "password": str(a.get("password") or "").strip(),
+            "name": str(a.get("name") or a.get("username") or "").strip(),
+            "created_at": a.get("created_at") or get_current_ist_str(),
+            **({"updated_at": a["updated_at"]} if a.get("updated_at") else {})
+        })
+
+    updates = {
+        "ADMIN_ACCOUNTS": json.dumps(clean_list, separators=(",", ":"), ensure_ascii=False)
+    }
+    if clean_list:
+        updates["ADMIN_USERNAME"] = clean_list[0]["username"]
+        updates["ADMIN_PASSWORD"] = clean_list[0]["password"]
+        updates["ADMIN_NAME"] = clean_list[0]["name"]
+    else:
+        updates["ADMIN_USERNAME"] = ""
+        updates["ADMIN_PASSWORD"] = ""
+        updates["ADMIN_NAME"] = ""
+
+    if not write_env_file(updates):
+        raise RuntimeError("Failed to save admin credentials to .env file.")
+
+
 def get_admin_credentials() -> tuple[str, str, str]:
-    """
-    Reads primary Admin Portal credentials EXCLUSIVELY from .env / environment.
-    Changes in .env take effect immediately without server restart.
-    """
+    """Reads primary Admin Portal credentials directly from .env / environment."""
     username = get_env_value("ADMIN_USERNAME", "").strip()
     password = get_env_value("ADMIN_PASSWORD", "").strip()
     display_name = get_env_value("ADMIN_NAME", "Shift Admin").strip() or "Shift Admin"
@@ -651,21 +727,13 @@ def verify_admin_login(username, password):
     u_clean = str(username or "").strip().lower()
     p_clean = str(password or "").strip()
 
-    # 1. Check primary Admin credentials from .env
-    env_u, env_p, env_name = get_admin_credentials()
-    if env_u and env_p and u_clean == env_u.lower() and p_clean == env_p:
-        token = _issue_session_token("admin", env_u, env_name)
-        return True, token, {"username": env_u, "name": env_name}
-
-    # 2. Check optional additional sub-admins managed via Master Portal
-    cfg = get_config()
-    admins = cfg.get("admins", [])
-    for adm in admins:
+    # 1. Check all Normal & Sub-Admin credentials stored in .env
+    for adm in _load_admins_from_env():
         if adm.get("username", "").strip().lower() == u_clean and adm.get("password", "") == p_clean:
             token = _issue_session_token("admin", adm.get("username"), adm.get("name"))
             return True, token, adm
 
-    # 3. Allow Master Admin login into Admin Dashboard too
+    # 2. Allow Master Admin login (strictly from .env) into Admin Dashboard too
     is_master, m_token = verify_master_login(username, password)
     if is_master:
         master_name = get_env_value("MASTER_USERNAME", "Master Admin")
@@ -677,9 +745,8 @@ def verify_admin_login(username, password):
 
 def get_master_credentials() -> tuple[str, str]:
     """
-    Reads Master Admin credentials EXCLUSIVELY from .env / environment.
+    Reads Master Admin credentials DIRECTLY and EXCLUSIVELY from .env / environment.
     Zero hardcoded credentials anywhere in codebase!
-    Changes in .env take effect instantly on next login — no restart needed.
     """
     username = get_env_value("MASTER_USERNAME", "").strip()
     password = get_env_value("MASTER_PASSWORD", "").strip()
@@ -711,12 +778,12 @@ def is_valid_master_token(token):
 
 
 # =============================================================================
-# ADMIN CREDENTIALS MANAGEMENT (MASTER ONLY)
+# NORMAL & SUB-ADMIN CREDENTIALS MANAGEMENT (.env AUTO-SYNC, MASTER ONLY)
 # =============================================================================
 
 def list_all_admins():
-    cfg = get_config()
-    return cfg.get("admins", [])
+    with _STORAGE_LOCK:
+        return _load_admins_from_env()
 
 
 def add_admin_account(username, password, name=""):
@@ -725,24 +792,22 @@ def add_admin_account(username, password, name=""):
     if not u_clean or not p_clean:
         raise ValueError("Username and Password are required.")
 
-    cfg = get_config()
-    admins = cfg.get("admins", [])
+    with _STORAGE_LOCK:
+        admins = _load_admins_from_env()
+        for adm in admins:
+            if adm.get("username", "").strip().lower() == u_clean.lower():
+                raise ValueError(f"Admin username '{u_clean}' already exists.")
 
-    for adm in admins:
-        if adm.get("username", "").strip().lower() == u_clean.lower():
-            raise ValueError(f"Admin username '{u_clean}' already exists.")
-
-    new_adm = {
-        "id": "adm_" + secrets.token_hex(4),
-        "username": u_clean,
-        "password": p_clean,
-        "name": str(name or u_clean).strip(),
-        "created_at": get_current_ist_str()
-    }
-    admins.append(new_adm)
-    cfg["admins"] = admins
-    save_config(cfg)
-    return new_adm
+        new_adm = {
+            "id": "adm_" + secrets.token_hex(4),
+            "username": u_clean,
+            "password": p_clean,
+            "name": str(name or u_clean).strip(),
+            "created_at": get_current_ist_str()
+        }
+        admins.append(new_adm)
+        _save_admins_to_env(admins)
+        return new_adm
 
 
 def update_admin_account(admin_id, username, password, name=""):
@@ -751,44 +816,40 @@ def update_admin_account(admin_id, username, password, name=""):
     if not u_clean or not p_clean:
         raise ValueError("Username and Password are required.")
 
-    cfg = get_config()
-    admins = cfg.get("admins", [])
+    with _STORAGE_LOCK:
+        admins = _load_admins_from_env()
+        found = None
+        for adm in admins:
+            if adm["id"] == admin_id:
+                found = adm
+                break
 
-    found = None
-    for adm in admins:
-        if adm["id"] == admin_id:
-            found = adm
-            break
+        if not found:
+            raise ValueError("Admin account not found.")
 
-    if not found:
-        raise ValueError("Admin account not found.")
+        for adm in admins:
+            if adm["id"] != admin_id and adm.get("username", "").strip().lower() == u_clean.lower():
+                raise ValueError(f"Admin username '{u_clean}' is already in use by another account.")
 
-    for adm in admins:
-        if adm["id"] != admin_id and adm.get("username", "").strip().lower() == u_clean.lower():
-            raise ValueError(f"Admin username '{u_clean}' is already in use by another account.")
+        found["username"] = u_clean
+        found["password"] = p_clean
+        if name:
+            found["name"] = str(name).strip()
+        found["updated_at"] = get_current_ist_str()
 
-    found["username"] = u_clean
-    found["password"] = p_clean
-    if name:
-        found["name"] = str(name).strip()
-    found["updated_at"] = get_current_ist_str()
-
-    cfg["admins"] = admins
-    save_config(cfg)
-    return found
+        _save_admins_to_env(admins)
+        return found
 
 
 def delete_admin_account(admin_id):
-    cfg = get_config()
-    admins = cfg.get("admins", [])
+    with _STORAGE_LOCK:
+        admins = _load_admins_from_env()
+        new_admins = [a for a in admins if a["id"] != admin_id]
+        if len(new_admins) == len(admins):
+            raise ValueError("Admin account not found.")
 
-    new_admins = [a for a in admins if a["id"] != admin_id]
-    if len(new_admins) == len(admins):
-        raise ValueError("Admin account not found.")
-
-    cfg["admins"] = new_admins
-    save_config(cfg)
-    return True
+        _save_admins_to_env(new_admins)
+        return True
 
 
 # =============================================================================

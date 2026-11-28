@@ -1102,20 +1102,17 @@
           <!-- Master Tabs -->
           <div class="master-nav-tabs">
             <button type="button" class="master-nav-tab active" id="tabBtnAdmins">
-              👥 Sub-Admin Accounts
+              👥 Normal &amp; Sub-Admins
             </button>
             <button type="button" class="master-nav-tab" id="tabBtnReleases">
               📦 ActMaster Zip Releases
             </button>
-            <button type="button" class="master-nav-tab" id="tabBtnEnv">
-              ⚙️ Environment Config
-            </button>
           </div>
 
-          <!-- TAB 1: SUB-ADMIN ACCOUNTS -->
+          <!-- TAB 1: NORMAL & SUB-ADMIN ACCOUNTS -->
           <div id="masterTabAdmins">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-              <span style="font-size: 0.8rem; color: var(--gray-600);">Authorized admins who can review and approve timestamps:</span>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 10px; flex-wrap: wrap;">
+              <span style="font-size: 0.8rem; color: var(--gray-600);">Normal &amp; Sub-Admins listed here auto-save directly to <code>.env</code> (Master Admin stays private in <code>.env</code>).</span>
               <button class="btn btn-primary" style="width: auto; padding: 6px 14px; font-size: 0.78rem;" id="btnOpenAddAdmin">
                 ➕ Add New Admin
               </button>
@@ -1242,47 +1239,6 @@
             </div>
           </div>
 
-          <!-- TAB 3: ENVIRONMENT CONFIGURATION (.env Management) -->
-          <div id="masterTabEnv" style="display: none;">
-            <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 12px; flex-wrap: wrap;">
-              <div>
-                <h4 style="font-size: 0.9rem; font-weight: 700; color: var(--gray-900);">⚙️ Environment Configuration (<code>.env</code>)</h4>
-                <p style="font-size: 0.75rem; color: var(--gray-500); margin-top: 2px;">
-                  All usernames, passwords, cloud/CDN/API keys, and server ports live exclusively in <code>.env</code> (never pushed to GitHub). Changes apply immediately!
-                </p>
-              </div>
-              <div style="display: flex; gap: 8px;">
-                <button type="button" class="btn btn-secondary" style="width: auto; padding: 6px 12px; font-size: 0.78rem;" id="btnRefreshEnv">
-                  🔄 Refresh
-                </button>
-                <button type="button" class="btn btn-success" style="width: auto; padding: 6px 14px; font-size: 0.78rem;" id="btnSaveAllEnv">
-                  💾 Save All Changes
-                </button>
-              </div>
-            </div>
-
-            <!-- Add New Custom Credential / Key Form -->
-            <div style="background: #f0f9ff; border: 1.5px solid #bae6fd; border-radius: 10px; padding: 12px 14px; margin-bottom: 14px;">
-              <div style="font-size: 0.78rem; font-weight: 700; color: #0369a1; margin-bottom: 8px;">
-                ➕ Add Any New API Key, CDN Key, Cloud Key, ID, Password, or Setting to <code>.env</code>
-              </div>
-              <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
-                <input type="text" id="newEnvKeyInput" placeholder="KEY_NAME (e.g. CDN_SECRET)" style="flex: 1; min-width: 170px; padding: 7px 10px; border: 1.5px solid #7dd3fc; border-radius: 6px; font-size: 0.8rem; font-family: 'JetBrains Mono', monospace; text-transform: uppercase;">
-                <input type="text" id="newEnvValInput" placeholder="Enter value..." style="flex: 1.5; min-width: 200px; padding: 7px 10px; border: 1.5px solid #7dd3fc; border-radius: 6px; font-size: 0.8rem; font-family: 'JetBrains Mono', monospace;">
-                <button type="button" class="btn btn-primary" style="width: auto; padding: 7px 14px; font-size: 0.78rem; background: #0284c7;" id="btnAddEnvKey">
-                  ➕ Add / Update
-                </button>
-              </div>
-            </div>
-
-            <div id="envConfigContainer" style="display: flex; flex-direction: column; gap: 10px; max-height: 410px; overflow-y: auto; padding-right: 4px;">
-              <div style="text-align: center; color: var(--gray-400); padding: 30px;">
-                <div class="spinner" style="border-top-color: #2563eb; margin: 0 auto 10px auto; width: 20px; height: 20px;"></div>
-                Loading environment configuration...
-              </div>
-            </div>
-          </div>
-
         </div>
 
       </div>
@@ -1400,16 +1356,8 @@
     // Master Dashboard Tabs & Release Management Elements
     const tabBtnAdmins = document.getElementById('tabBtnAdmins');
     const tabBtnReleases = document.getElementById('tabBtnReleases');
-    const tabBtnEnv = document.getElementById('tabBtnEnv');
     const masterTabAdmins = document.getElementById('masterTabAdmins');
     const masterTabReleases = document.getElementById('masterTabReleases');
-    const masterTabEnv = document.getElementById('masterTabEnv');
-    const envConfigContainer = document.getElementById('envConfigContainer');
-    const btnRefreshEnv = document.getElementById('btnRefreshEnv');
-    const btnSaveAllEnv = document.getElementById('btnSaveAllEnv');
-    const newEnvKeyInput = document.getElementById('newEnvKeyInput');
-    const newEnvValInput = document.getElementById('newEnvValInput');
-    const btnAddEnvKey = document.getElementById('btnAddEnvKey');
     const btnOpenUploadRelease = document.getElementById('btnOpenUploadRelease');
     const releaseFormCard = document.getElementById('releaseFormCard');
     const btnCancelReleaseForm = document.getElementById('btnCancelReleaseForm');
@@ -1903,8 +1851,6 @@
       masterDashboardView.style.display = 'block';
       if (tabBtnReleases && tabBtnReleases.classList.contains('active')) {
         switchMasterTab('releases');
-      } else if (tabBtnEnv && tabBtnEnv.classList.contains('active')) {
-        switchMasterTab('env');
       } else {
         switchMasterTab('admins');
       }
@@ -2175,7 +2121,7 @@
         const res = await resp.json();
         if (!res.success) throw new Error(res.error || 'Failed to save admin account');
 
-        showToast(aId ? 'Admin updated successfully!' : 'New admin added successfully!');
+        showToast(aId ? 'Admin updated & auto-saved to .env!' : 'New admin added & auto-saved to .env!');
         adminFormCard.style.display = 'none';
         loadMasterAdmins();
       } catch (err) {
@@ -2208,23 +2154,30 @@
 
     function renderMasterAdminsTable(admins) {
       if (!admins || admins.length === 0) {
-        masterAdminsTableBody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--gray-400); padding: 24px;">No admin accounts configured.</td></tr>`;
+        masterAdminsTableBody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--gray-400); padding: 24px;">No admin accounts configured in .env.</td></tr>`;
         return;
       }
 
       let html = '';
       admins.forEach(adm => {
+        const uname = adm.username || '';
+        const pwd = adm.password || '';
+        const aname = adm.name || '—';
+        const createdAt = adm.created_at || '—';
+        const roleBadge = adm.id === 'adm_primary'
+          ? '<span style="margin-left: 6px; background: #dbeafe; color: #1d4ed8; font-size: 0.65rem; font-weight: 700; padding: 2px 6px; border-radius: 9999px;">NORMAL ADMIN (.env)</span>'
+          : '<span style="margin-left: 6px; background: #f1f5f9; color: #475569; font-size: 0.65rem; font-weight: 600; padding: 2px 6px; border-radius: 9999px;">SUB-ADMIN (.env)</span>';
         html += `
           <tr>
-            <td><strong style="color: #0f172a;">${adm.username}</strong></td>
+            <td><strong style="color: #0f172a;">${escapeHtml(uname)}</strong>${roleBadge}</td>
             <td>
-              <code style="background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-family: 'JetBrains Mono', monospace;">${adm.password}</code>
+              <code style="background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-family: 'JetBrains Mono', monospace;">${escapeHtml(pwd)}</code>
             </td>
-            <td>${adm.name || '—'}</td>
-            <td style="color: var(--gray-500); font-size: 0.72rem;">${adm.created_at || '—'}</td>
+            <td>${escapeHtml(aname)}</td>
+            <td style="color: var(--gray-500); font-size: 0.72rem;">${escapeHtml(createdAt)}</td>
             <td style="text-align: center; white-space: nowrap;">
-              <button class="action-btn-sm action-btn-dl" onclick="editAdmin('${adm.id}', '${encodeURIComponent(adm.username)}', '${encodeURIComponent(adm.password)}', '${encodeURIComponent(adm.name || '')}')">✏️ Edit</button>
-              <button class="action-btn-sm action-btn-reject" onclick="deleteAdmin('${adm.id}', '${encodeURIComponent(adm.username)}')">🗑️ Delete</button>
+              <button class="action-btn-sm action-btn-dl" onclick="editAdmin('${escapeHtml(adm.id)}', '${encodeURIComponent(uname)}', '${encodeURIComponent(pwd)}', '${encodeURIComponent(adm.name || '')}')">✏️ Edit</button>
+              <button class="action-btn-sm action-btn-reject" onclick="deleteAdmin('${escapeHtml(adm.id)}', '${encodeURIComponent(uname)}')">🗑️ Delete</button>
             </td>
           </tr>
         `;
@@ -2244,7 +2197,7 @@
 
     window.deleteAdmin = async function(id, encU) {
       const u = decodeURIComponent(encU);
-      if (!confirm(`Are you sure you want to DELETE admin account '${u}'?`)) return;
+      if (!confirm(`Are you sure you want to DELETE admin account '${u}'? This will also update .env immediately.`)) return;
 
       const formData = new FormData();
       formData.append('admin_id', id);
@@ -2258,7 +2211,7 @@
         const res = await resp.json();
         if (!res.success) throw new Error(res.error || 'Failed to delete');
 
-        showToast(`Admin '${u}' deleted!`);
+        showToast(`Admin '${u}' deleted & updated in .env!`);
         loadMasterAdmins();
       } catch (err) {
         showToast(err.message, true);
@@ -2461,10 +2414,8 @@
       // Reset all tabs
       tabBtnAdmins.classList.remove('active');
       tabBtnReleases.classList.remove('active');
-      tabBtnEnv.classList.remove('active');
       masterTabAdmins.style.display = 'none';
       masterTabReleases.style.display = 'none';
-      masterTabEnv.style.display = 'none';
 
       if (tab === 'admins') {
         tabBtnAdmins.classList.add('active');
@@ -2474,16 +2425,11 @@
         tabBtnReleases.classList.add('active');
         masterTabReleases.style.display = 'block';
         loadMasterReleases();
-      } else if (tab === 'env') {
-        tabBtnEnv.classList.add('active');
-        masterTabEnv.style.display = 'block';
-        loadEnvConfig();
       }
     }
 
     tabBtnAdmins.addEventListener('click', () => switchMasterTab('admins'));
     tabBtnReleases.addEventListener('click', () => switchMasterTab('releases'));
-    tabBtnEnv.addEventListener('click', () => switchMasterTab('env'));
 
     btnOpenUploadRelease.addEventListener('click', () => {
       releaseFormCard.style.display = 'block';
@@ -2697,218 +2643,6 @@
       const url = `/api/releases/download/${relId}?master_token=${encodeURIComponent(masterToken || '')}&password=${encodeURIComponent(pw)}`;
       window.location.href = url;
     };
-
-    // =========================================================================
-    // ENVIRONMENT CONFIGURATION (.env) CONTROLLER
-    // =========================================================================
-    const ENV_LABELS = {
-      'MASTER_USERNAME': { label: 'Master Admin Username', icon: '👑', hint: 'Login ID for Master Admin portal', type: 'text' },
-      'MASTER_PASSWORD': { label: 'Master Admin Password', icon: '🔑', hint: 'Login password for Master Admin portal', type: 'password' },
-      'MASTER_DISPLAY_NAME': { label: 'Master Display Name', icon: '🏷️', hint: 'Public uploader name shown on releases', type: 'text' },
-      'ADMIN_USERNAME': { label: 'Admin Portal Username', icon: '🛡️', hint: 'Login ID for normal Admin Approvals Dashboard', type: 'text' },
-      'ADMIN_PASSWORD': { label: 'Admin Portal Password', icon: '🔒', hint: 'Login password for Admin Approvals Dashboard', type: 'password' },
-      'ADMIN_NAME': { label: 'Admin Display Name', icon: '👤', hint: 'Display label for primary Admin account', type: 'text' },
-      'GITHUB_TOKEN': { label: 'GitHub / Cloud API Token', icon: '🔐', hint: 'Token for GitHub Releases CDN & cloud persistence', type: 'password' },
-      'GITHUB_REPO': { label: 'GitHub Repository', icon: '📁', hint: 'Repository for releases & data sync (owner/repo)', type: 'text' },
-      'GITHUB_DATA_BRANCH': { label: 'Cloud Data Branch', icon: '🌿', hint: 'Git branch for cloud JSON sync (default: data-store)', type: 'text' },
-      'CDN_API_KEY': { label: 'CDN API Key', icon: '⚡', hint: 'Optional external CDN credential stored in .env', type: 'password' },
-      'CLOUD_API_KEY': { label: 'Cloud Key', icon: '☁️', hint: 'Optional cloud provider key stored in .env', type: 'password' },
-      'PORT': { label: 'Server Port', icon: '🌐', hint: 'Local port number the server listens on', type: 'text' },
-      'HOST': { label: 'Server Host', icon: '🖥️', hint: 'Host interface (0.0.0.0 for cloud, 127.0.0.1 for local)', type: 'text' }
-    };
-
-    let envCache = {};
-
-    async function loadEnvConfig() {
-      envConfigContainer.innerHTML = `
-        <div style="text-align: center; color: var(--gray-400); padding: 30px;">
-          <div class="spinner" style="border-top-color: #2563eb; margin: 0 auto 10px auto; width: 20px; height: 20px;"></div>
-          Loading environment configuration from .env...
-        </div>`;
-
-      try {
-        const resp = await fetch('/api/env', {
-          headers: { 'X-Master-Token': masterToken }
-        });
-        if (resp.status === 401) {
-          masterToken = null;
-          localStorage.removeItem('divider_master_token');
-          showMasterLogin();
-          return;
-        }
-        const res = await resp.json();
-        if (!res.success) throw new Error(res.error);
-        envCache = res.env || {};
-        renderEnvConfig(envCache);
-      } catch (err) {
-        envConfigContainer.innerHTML = `<div style="text-align: center; color: #ef4444; padding: 20px;">Failed to load: ${escapeHtml(err.message)}</div>`;
-      }
-    }
-
-    function renderEnvConfig(env) {
-      let html = '';
-      const allKeys = Object.keys(env);
-      allKeys.forEach(key => {
-        const entry = env[key] || { value: '', masked: '', is_sensitive: false, is_required: false, is_standard: false };
-        const meta = ENV_LABELS[key] || {
-          label: key,
-          icon: '🔧',
-          hint: 'Custom environment variable stored in .env',
-          type: entry.is_sensitive ? 'password' : 'text'
-        };
-        const isSensitive = meta.type === 'password' || entry.is_sensitive;
-        html += `
-          <div style="background: #f8fafc; border: 1.5px solid #e2e8f0; border-radius: 10px; padding: 12px 14px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px;">
-              <label style="font-size: 0.82rem; font-weight: 700; color: #1e293b;">
-                ${meta.icon} ${escapeHtml(meta.label)}
-              </label>
-              <code style="font-size: 0.68rem; color: #64748b; background: #e2e8f0; padding: 2px 7px; border-radius: 4px;">${escapeHtml(key)}</code>
-            </div>
-            <div style="display: flex; gap: 6px; align-items: center;">
-              <input type="${isSensitive ? 'password' : 'text'}" class="env-dynamic-input" data-env-key="${escapeHtml(key)}" id="env_${escapeHtml(key)}" value="${escapeHtml(entry.value || '')}"
-                placeholder="Enter ${escapeHtml(meta.label)}..."
-                style="flex: 1; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 0.82rem; font-family: 'JetBrains Mono', monospace; background: #fff;">
-              ${isSensitive ? `
-                <button type="button" class="action-btn-sm" style="padding: 5px 8px; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; font-size: 0.75rem;"
-                  onclick="toggleEnvVisibility('env_${escapeHtml(key)}')">👁️</button>
-              ` : ''}
-              <button type="button" class="action-btn-sm action-btn-dl" style="padding: 5px 10px; font-size: 0.75rem;"
-                onclick="saveEnvKey('${escapeHtml(key)}')">💾 Save</button>
-              ${!entry.is_required ? `
-                <button type="button" class="action-btn-sm action-btn-reject" style="padding: 5px 8px; font-size: 0.75rem;"
-                  title="Remove key from .env" onclick="deleteEnvKeyUI('${escapeHtml(key)}')">🗑️</button>
-              ` : ''}
-            </div>
-            <span style="font-size: 0.7rem; color: #94a3b8; margin-top: 3px; display: block;">${escapeHtml(meta.hint)}</span>
-          </div>
-        `;
-      });
-      envConfigContainer.innerHTML = html;
-    }
-
-    window.toggleEnvVisibility = function(inputId) {
-      const inp = document.getElementById(inputId);
-      if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
-    };
-
-    window.saveEnvKey = async function(key) {
-      const inp = document.getElementById('env_' + key);
-      if (!inp) return;
-      const val = inp.value.trim();
-
-      if ((key === 'MASTER_USERNAME' || key === 'MASTER_PASSWORD') && !val) {
-        showToast(`${key} cannot be empty!`, true);
-        return;
-      }
-
-      try {
-        const resp = await fetch('/api/env', {
-          method: 'POST',
-          headers: {
-            'X-Master-Token': masterToken,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ [key]: val })
-        });
-        const res = await resp.json();
-        if (!res.success) throw new Error(res.error);
-        if (res.env) {
-          envCache = res.env;
-        }
-        showToast(`✅ ${key} saved to .env!`);
-
-        if (key === 'MASTER_USERNAME' || key === 'MASTER_PASSWORD' || key === 'ADMIN_USERNAME' || key === 'ADMIN_PASSWORD') {
-          showToast('🔐 Credentials updated in .env — active immediately for next login!');
-        }
-      } catch (err) {
-        showToast('Error: ' + err.message, true);
-      }
-    };
-
-    window.deleteEnvKeyUI = async function(key) {
-      if (!confirm(`Remove '${key}' from .env?`)) return;
-      try {
-        const resp = await fetch(`/api/env/${encodeURIComponent(key)}`, {
-          method: 'DELETE',
-          headers: { 'X-Master-Token': masterToken }
-        });
-        const res = await resp.json();
-        if (!res.success) throw new Error(res.error);
-        envCache = res.env || {};
-        renderEnvConfig(envCache);
-        showToast(`Removed ${key} from .env`);
-      } catch (err) {
-        showToast('Error: ' + err.message, true);
-      }
-    };
-
-    btnAddEnvKey.addEventListener('click', async () => {
-      const k = (newEnvKeyInput.value || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
-      const v = (newEnvValInput.value || '').trim();
-      if (!k || !/^[A-Z][A-Z0-9_]*$/.test(k)) {
-        showToast('Enter a valid uppercase KEY name (e.g. CDN_API_KEY)!', true);
-        return;
-      }
-
-      try {
-        const resp = await fetch('/api/env', {
-          method: 'POST',
-          headers: {
-            'X-Master-Token': masterToken,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ [k]: v })
-        });
-        const res = await resp.json();
-        if (!res.success) throw new Error(res.error);
-        newEnvKeyInput.value = '';
-        newEnvValInput.value = '';
-        envCache = res.env || {};
-        renderEnvConfig(envCache);
-        showToast(`✅ Saved '${k}' directly to .env!`);
-      } catch (err) {
-        showToast('Error: ' + err.message, true);
-      }
-    });
-
-    btnRefreshEnv.addEventListener('click', () => loadEnvConfig());
-
-    btnSaveAllEnv.addEventListener('click', async () => {
-      const updates = {};
-      const inputs = envConfigContainer.querySelectorAll('.env-dynamic-input');
-      inputs.forEach(inp => {
-        const key = inp.getAttribute('data-env-key');
-        if (!key) return;
-        const val = inp.value.trim();
-        if ((key === 'MASTER_USERNAME' || key === 'MASTER_PASSWORD') && !val) return;
-        updates[key] = val;
-      });
-
-      if (Object.keys(updates).length === 0) {
-        showToast('No changes to save.', true);
-        return;
-      }
-
-      try {
-        const resp = await fetch('/api/env', {
-          method: 'POST',
-          headers: {
-            'X-Master-Token': masterToken,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify(updates)
-        });
-        const res = await resp.json();
-        if (!res.success) throw new Error(res.error);
-        if (res.env) {
-          envCache = res.env;
-        }
-        showToast(`✅ Saved ${res.updated_keys.length} key(s) directly to .env!`);
-      } catch (err) {
-        showToast('Error: ' + err.message, true);
-      }
-    });
 
     function escapeHtml(text) {
       if (!text) return '';
