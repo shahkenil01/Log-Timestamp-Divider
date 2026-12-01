@@ -48,6 +48,7 @@ _CLOUD_PUSH_LOCK = threading.Lock()
 _CLOUD_INIT_DONE = False
 _LAST_REQ_SYNC_TS = 0.0
 _LAST_ADMIN_SYNC_TS = 0.0
+_LAST_RELEASES_SYNC_TS = 0.0
 _HTTP_SESSION = None
 _CRYPTO_KEY_CACHE = None
 
@@ -59,7 +60,7 @@ _BOOT_OS_ADMIN = (
 
 
 def _get_http_session():
-    """Returns a reusable HTTP session with automatic retry on transient network/SSL errors."""
+    """Returns a reusable HTTP session with fast transient retry (never stalls UI for 40+ seconds)."""
     global _HTTP_SESSION
     if not requests:
         return None
@@ -67,9 +68,11 @@ def _get_http_session():
         sess = requests.Session()
         if Retry and HTTPAdapter:
             retry_cfg = Retry(
-                total=3,
-                backoff_factor=0.35,
-                status_forcelist=[429, 500, 502, 503, 504],
+                total=1,
+                connect=1,
+                read=0,
+                backoff_factor=0.25,
+                status_forcelist=[429, 502, 503, 504],
                 allowed_methods=["GET", "PUT", "POST", "PATCH", "DELETE"]
             )
             sess.mount("https://", HTTPAdapter(max_retries=retry_cfg))
@@ -300,7 +303,7 @@ def get_github_headers() -> dict:
 # =============================================================================
 
 def github_pull_raw_bytes(remote_path: str):
-    """Fetches raw file bytes from the configured GitHub cloud branch."""
+    """Fetches raw file bytes from the configured GitHub cloud branch with fast non-hanging timeouts."""
     token = get_github_token()
     repo = get_github_repo()
     branch = get_github_data_branch()
@@ -309,7 +312,7 @@ def github_pull_raw_bytes(remote_path: str):
         return None
     try:
         url = f"https://api.github.com/repos/{repo}/contents/{remote_path}?ref={branch}"
-        resp = sess.get(url, headers=get_github_headers(), timeout=12)
+        resp = sess.get(url, headers=get_github_headers(), timeout=(3.5, 6.0))
         if resp.status_code == 200:
             data = resp.json()
             b64_content = data.get("content", "")
@@ -321,7 +324,7 @@ def github_pull_raw_bytes(remote_path: str):
                 blob_r = sess.get(
                     f"https://api.github.com/repos/{repo}/git/blobs/{file_sha}",
                     headers=get_github_headers(),
-                    timeout=15
+                    timeout=(3.5, 8.0)
                 )
                 if blob_r.status_code == 200:
                     b64_blob = blob_r.json().get("content", "")
@@ -361,7 +364,7 @@ def github_push_raw_bytes(remote_path: str, raw_bytes: bytes, commit_msg: str = 
 
         for attempt in range(4):
             try:
-                get_r = sess.get(get_url, headers=headers, timeout=10)
+                get_r = sess.get(get_url, headers=headers, timeout=(3.5, 6.0))
                 sha = get_r.json().get("sha") if get_r.status_code == 200 else None
 
                 payload = {
@@ -372,17 +375,17 @@ def github_push_raw_bytes(remote_path: str, raw_bytes: bytes, commit_msg: str = 
                 if sha:
                     payload["sha"] = sha
 
-                put_r = sess.put(put_url, headers=headers, json=payload, timeout=15)
+                put_r = sess.put(put_url, headers=headers, json=payload, timeout=(4.0, 10.0))
                 if put_r.status_code in (200, 201):
                     return True
                 if put_r.status_code in (409, 422):
-                    time.sleep(0.4 * (attempt + 1))
+                    time.sleep(0.35 * (attempt + 1))
                     continue
                 print(f"[CloudSync] Push error for {remote_path}: {put_r.status_code} - {put_r.text[:300]}")
                 return False
             except Exception as exc:
                 print(f"[CloudSync] Push exception for {remote_path} (try {attempt+1}): {exc}")
-                time.sleep(0.4 * (attempt + 1))
+                time.sleep(0.35 * (attempt + 1))
     return False
 
 
@@ -467,18 +470,25 @@ def _read_local_json_list(path: Path) -> list:
 
 
 def _sync_requests_from_cloud(force: bool = False) -> list:
-    """Pulls cloud requests.json and merges into local storage without data loss."""
+    """Pulls cloud requests.json OUTSIDE lock and merges into local storage without stalling other requests."""
     global _LAST_REQ_SYNC_TS
     with _STORAGE_LOCK:
         local_reqs = _read_local_json_list(REQUESTS_FILE)
         now = time.time()
         if not force and _LAST_REQ_SYNC_TS > 0 and (now - _LAST_REQ_SYNC_TS) < 20.0:
             return local_reqs
+        if not force and local_reqs and _LAST_REQ_SYNC_TS == 0.0:
+            # First quick read when local cache is warm; avoid blocking if offline
+            pass
 
-        cloud_reqs = github_pull_cloud_file("requests.json")
+    # Network call stays outside _STORAGE_LOCK so concurrent UI/API actions never block
+    cloud_reqs = github_pull_cloud_file("requests.json")
+
+    with _STORAGE_LOCK:
+        local_latest = _read_local_json_list(REQUESTS_FILE)
         if isinstance(cloud_reqs, list):
-            merged = _merge_requests_lists(local_reqs, cloud_reqs)
-            if merged != local_reqs or not REQUESTS_FILE.exists():
+            merged = _merge_requests_lists(local_latest, cloud_reqs)
+            if merged != local_latest or not REQUESTS_FILE.exists():
                 with open(REQUESTS_FILE, "w", encoding="utf-8") as f:
                     json.dump(merged, f, indent=2, ensure_ascii=False)
             _LAST_REQ_SYNC_TS = time.time()
@@ -486,7 +496,7 @@ def _sync_requests_from_cloud(force: bool = False) -> list:
         elif not REQUESTS_FILE.exists():
             with open(REQUESTS_FILE, "w", encoding="utf-8") as f:
                 json.dump([], f, indent=2)
-        return local_reqs
+        return local_latest
 
 
 def _derive_admin_crypto_keys() -> tuple[bytes, bytes]:
@@ -562,8 +572,11 @@ def _read_local_config_dict() -> dict:
         return {}
 
 
-def init_storage():
-    """Ensure data directories exist and sync requests, encrypted admin accounts, and releases on boot."""
+_INIT_LOCK = threading.Lock()
+
+
+def init_storage(sync_cloud: bool = True):
+    """Ensure data directories exist immediately and sync cloud history without blocking request locks."""
     global _CLOUD_INIT_DONE
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     FILES_DIR.mkdir(parents=True, exist_ok=True)
@@ -577,35 +590,40 @@ def init_storage():
         except Exception:
             pass
 
-    if not _CLOUD_INIT_DONE:
-        with _STORAGE_LOCK:
-            if not _CLOUD_INIT_DONE:
-                # Mark first to avoid recursive loops during initial sync
-                _CLOUD_INIT_DONE = True
+    if not sync_cloud or _CLOUD_INIT_DONE:
+        return
 
-                # 1. Always merge Requests from GitHub Cloud on boot
-                merged_reqs = _sync_requests_from_cloud(force=True)
-                if merged_reqs:
-                    print(f"[Storage] Synced {len(merged_reqs)} historical requests from GitHub Cloud!")
+    with _INIT_LOCK:
+        if _CLOUD_INIT_DONE:
+            return
+        # Mark first to avoid recursive loops during initial sync
+        _CLOUD_INIT_DONE = True
 
-                # 2. Sync encrypted Normal & Sub-Admin accounts between .env and data-store (no plaintext passwords in GitHub!)
-                synced_admins = _sync_admins_from_cloud(force=True)
-                if synced_admins:
-                    print(f"[Storage] Synced {len(synced_admins)} admin account(s) (.env + Encrypted Cloud)!")
+        # 1. Always merge Requests from GitHub Cloud on boot (network runs outside _STORAGE_LOCK)
+        merged_reqs = _sync_requests_from_cloud(force=True)
+        if merged_reqs:
+            print(f"[Storage] Synced {len(merged_reqs)} historical requests from GitHub Cloud!")
 
-                # 3. Sync Releases Metadata from GitHub Cloud if local cache empty
-                if not RELEASES_FILE.exists() or RELEASES_FILE.stat().st_size <= 4:
-                    cloud_rels = github_pull_cloud_file("releases.json")
-                    if cloud_rels and isinstance(cloud_rels, list):
-                        with open(RELEASES_FILE, "w", encoding="utf-8") as f:
-                            json.dump(cloud_rels, f, indent=2, ensure_ascii=False)
-                        print(f"[Storage] Loaded {len(cloud_rels)} releases metadata from GitHub Cloud!")
-                    elif not RELEASES_FILE.exists():
-                        with open(RELEASES_FILE, "w", encoding="utf-8") as f:
-                            json.dump([], f, indent=2)
+        # 2. Sync encrypted Normal & Sub-Admin accounts between .env and data-store
+        synced_admins = _sync_admins_from_cloud(force=True)
+        if synced_admins:
+            print(f"[Storage] Synced {len(synced_admins)} admin account(s) (.env + Encrypted Cloud)!")
 
-                # Auto clean local Excel cache older than 7 days
-                cleanup_old_files(max_age_hours=168)
+        # 3. Sync Releases Metadata from GitHub Cloud if local cache empty
+        if not RELEASES_FILE.exists() or RELEASES_FILE.stat().st_size <= 4:
+            cloud_rels = github_pull_cloud_file("releases.json")
+            if cloud_rels and isinstance(cloud_rels, list):
+                with _STORAGE_LOCK:
+                    with open(RELEASES_FILE, "w", encoding="utf-8") as f:
+                        json.dump(cloud_rels, f, indent=2, ensure_ascii=False)
+                print(f"[Storage] Loaded {len(cloud_rels)} releases metadata from GitHub Cloud!")
+            elif not RELEASES_FILE.exists():
+                with _STORAGE_LOCK:
+                    with open(RELEASES_FILE, "w", encoding="utf-8") as f:
+                        json.dump([], f, indent=2)
+
+        # Auto clean local Excel cache older than 7 days
+        cleanup_old_files(max_age_hours=168)
 
 
 def cleanup_old_files(max_age_hours=168):
@@ -1275,7 +1293,7 @@ def create_approval_request(
         "status": "PENDING",
         "approved_at": None,
         "rejection_reason": None,
-        "preview_comparisons": stats.get("preview_comparisons", [])[:50]
+        "preview_comparisons": []
     }
 
     def _insert(reqs_list):
@@ -1373,21 +1391,28 @@ def load_local_releases_cache() -> list:
     return []
 
 
-def list_all_releases(public_view: bool = False):
+def list_all_releases(public_view: bool = False, force_refresh: bool = False):
     """
     Lists all ActMaster zip releases directly from GitHub Releases API + data-store releases.json.
-    Guarantees releases, download URLs, and passwords NEVER disappear when Render redeploys.
+    Uses a fast 30s cache to avoid stalling UI opens when network/GitHub is slow.
     """
+    global _LAST_RELEASES_SYNC_TS
     init_storage()
     cached = load_local_releases_cache()
+    if not force_refresh and cached and _LAST_RELEASES_SYNC_TS > 0 and (time.time() - _LAST_RELEASES_SYNC_TS) < 30.0:
+        if public_view:
+            return [{**r, "download_password": ""} for r in cached]
+        return cached
+
     pw_map = {str(r.get("id")): str(r.get("download_password") or "").strip() for r in cached if r.get("download_password")}
 
     token = get_github_token()
     repo = get_github_repo()
-    if token and repo and requests:
+    sess = _get_http_session()
+    if token and repo and sess:
         try:
             url = f"https://api.github.com/repos/{repo}/releases"
-            resp = requests.get(url, headers=get_github_headers(), timeout=8)
+            resp = sess.get(url, headers=get_github_headers(), timeout=(3.5, 6.0))
             if resp.status_code == 200:
                 gh_releases = resp.json()
                 parsed = []
@@ -1440,7 +1465,8 @@ def list_all_releases(public_view: bool = False):
                             json.dump(parsed, f, indent=2, ensure_ascii=False)
                     except Exception:
                         pass
-                    
+                    _LAST_RELEASES_SYNC_TS = time.time()
+
                     if public_view:
                         # Mask plain password from public response for security
                         return [{**r, "download_password": ""} for r in parsed]
@@ -1450,6 +1476,8 @@ def list_all_releases(public_view: bool = False):
 
     # Fallback to local cache
     cached = load_local_releases_cache()
+    if not token or not repo:
+        _LAST_RELEASES_SYNC_TS = time.time()
     if public_view:
         return [{**r, "download_password": ""} for r in cached]
     return cached
@@ -1541,6 +1569,7 @@ def save_release_file(original_filename, file_bytes, title="", description="", d
                     cur.insert(0, meta)
                     with open(RELEASES_FILE, "w", encoding="utf-8") as f:
                         json.dump(cur, f, indent=2, ensure_ascii=False)
+                    _LAST_RELEASES_SYNC_TS = time.time()
                     github_push_cloud_file("releases.json", cur, f"Update releases: {rel_title}")
                     return meta
                 else:
@@ -1573,6 +1602,7 @@ def save_release_file(original_filename, file_bytes, title="", description="", d
     cur.insert(0, meta)
     with open(RELEASES_FILE, "w", encoding="utf-8") as f:
         json.dump(cur, f, indent=2, ensure_ascii=False)
+    _LAST_RELEASES_SYNC_TS = time.time()
     async_cloud_push("releases.json", cur, f"Update releases with password: {rel_title}")
     return meta
 
@@ -1588,6 +1618,7 @@ def _update_release_metadata(
     new_title: str = "",
 ):
     """Updates release fields (password, title, description/notes) across local cache, cloud store, and GitHub Releases."""
+    global _LAST_RELEASES_SYNC_TS
     init_storage()
     cur = load_local_releases_cache()
     found = next((r for r in cur if str(r.get("id")) == str(rel_id)), None)
@@ -1618,6 +1649,7 @@ def _update_release_metadata(
 
     with open(RELEASES_FILE, "w", encoding="utf-8") as f:
         json.dump(cur, f, indent=2, ensure_ascii=False)
+    _LAST_RELEASES_SYNC_TS = time.time()
     async_cloud_push("releases.json", cur, f"Update release metadata for {rel_id}")
 
     token = get_github_token()
@@ -1697,6 +1729,7 @@ def get_release_file_path(rel_id):
 
 def delete_release_file(rel_id):
     """Deletes a release from GitHub Releases, local cache, and data-store branch."""
+    global _LAST_RELEASES_SYNC_TS
     rel = get_release_by_id(rel_id)
     if not rel:
         raise ValueError("Release not found.")
@@ -1727,6 +1760,7 @@ def delete_release_file(rel_id):
     cur = [r for r in load_local_releases_cache() if str(r.get("id")) != str(rel_id)]
     with open(RELEASES_FILE, "w", encoding="utf-8") as f:
         json.dump(cur, f, indent=2, ensure_ascii=False)
+    _LAST_RELEASES_SYNC_TS = time.time()
     async_cloud_push("releases.json", cur, f"Delete release {rel_id}")
 
     return True

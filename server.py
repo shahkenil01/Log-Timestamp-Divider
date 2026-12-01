@@ -18,6 +18,7 @@ import webbrowser
 import threading
 from pathlib import Path
 from fastapi import FastAPI, File, UploadFile, Form, Header, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
@@ -60,10 +61,11 @@ from storage import (
 TEMPLATES_DIR = BASE_DIR / "templates"
 INDEX_HTML = TEMPLATES_DIR / "index.html"
 
-# Initialize data store
-init_storage()
-
 app = FastAPI(title="Log Timestamp Divider with Admin Approval & Master Control", version="2.5.0")
+
+# Prepare directories immediately & warm-sync cloud data in background so server binds port instantly
+init_storage(sync_cloud=False)
+threading.Thread(target=init_storage, kwargs={"sync_cloud": True}, daemon=True).start()
 
 app.add_middleware(
     CORSMiddleware,
@@ -75,7 +77,7 @@ app.add_middleware(
 
 
 @app.get("/", response_class=HTMLResponse)
-async def serve_index():
+def serve_index():
     """Serve the primary application page."""
     if not INDEX_HTML.exists():
         return HTMLResponse("<h2>Error: index.html not found!</h2>", status_code=500)
@@ -88,7 +90,7 @@ async def inspect_excel(file: UploadFile = File(...), sheet_name: str = Form(Non
     """Inspects the uploaded Excel file to extract metadata, headers, and row count."""
     try:
         content = await file.read()
-        info = detect_excel_info(content, sheet_name=sheet_name)
+        info = await run_in_threadpool(detect_excel_info, content, sheet_name=sheet_name)
         info["filename"] = file.filename
         return JSONResponse({"success": True, "data": info})
     except Exception as exc:
@@ -121,7 +123,8 @@ async def preview_distribution(
         if break2_enabled.lower() == "true":
             breaks.append((break2_start, break2_end))
 
-        stats, _ = distribute_excel_timestamps(
+        stats, _ = await run_in_threadpool(
+            distribute_excel_timestamps,
             file_bytes_or_path=content,
             target_date_str=target_date,
             shift_start_str=shift_start,
@@ -179,7 +182,8 @@ async def submit_approval_request(
         if has_break2:
             breaks.append((break2_start, break2_end))
 
-        stats, out_bytes = distribute_excel_timestamps(
+        stats, out_bytes = await run_in_threadpool(
+            distribute_excel_timestamps,
             file_bytes_or_path=content,
             target_date_str=target_date,
             shift_start_str=shift_start,
@@ -194,7 +198,8 @@ async def submit_approval_request(
             user_name=clean_user
         )
 
-        req_data = create_approval_request(
+        req_data = await run_in_threadpool(
+            create_approval_request,
             user_name=clean_user,
             original_filename=file.filename,
             target_date=target_date,
@@ -215,7 +220,7 @@ async def submit_approval_request(
 
 
 @app.get("/api/request-status/{request_id}")
-async def check_request_status(request_id: str):
+def check_request_status(request_id: str):
     """Returns the current approval status for a given Request ID."""
     req = get_request_by_id(request_id)
     if not req:
@@ -232,7 +237,7 @@ async def check_request_status(request_id: str):
 
 
 @app.get("/api/download-approved/{request_id}")
-async def download_approved_file(request_id: str):
+def download_approved_file(request_id: str):
     """
     Downloads the modified Excel file ONLY IF status is APPROVED.
     Strictly blocked if status is PENDING or REJECTED.
@@ -267,7 +272,7 @@ async def download_approved_file(request_id: str):
 # =============================================================================
 
 @app.post("/api/admin/login")
-async def admin_login(username: str = Form(...), password: str = Form(...)):
+def admin_login(username: str = Form(...), password: str = Form(...)):
     """Verifies admin credentials and returns session token."""
     ok, token, adm_info = verify_admin_login(username.strip(), password.strip())
     if not ok:
@@ -276,21 +281,23 @@ async def admin_login(username: str = Form(...), password: str = Form(...)):
 
 
 @app.get("/api/admin/requests")
-async def admin_get_requests(
+def admin_get_requests(
     date: str = None,
+    refresh: int = 0,
     authorization: str = Header(None),
     x_admin_token: str = Header(None)
 ):
-    """Returns requests for Admin inspection, syncing with GitHub cloud first."""
+    """Returns compact requests for Admin inspection (fast cached local/TTL sync unless refresh=1)."""
     token = x_admin_token or authorization
     if not is_valid_admin_token(token):
         return JSONResponse({"success": False, "error": "Unauthorized. Please login as Admin."}, status_code=401)
-    reqs = load_all_requests(date_filter=date, sync_cloud=True)
-    return JSONResponse({"success": True, "requests": reqs})
+    reqs = load_all_requests(date_filter=date, sync_cloud=bool(refresh))
+    compact_reqs = [{k: v for k, v in r.items() if k != "preview_comparisons"} for r in reqs]
+    return JSONResponse({"success": True, "requests": compact_reqs})
 
 
 @app.post("/api/admin/approve/{request_id}")
-async def admin_approve_request(request_id: str, authorization: str = Header(None), x_admin_token: str = Header(None)):
+def admin_approve_request(request_id: str, authorization: str = Header(None), x_admin_token: str = Header(None)):
     """Admin approves a request."""
     token = x_admin_token or authorization
     if not is_valid_admin_token(token):
@@ -302,7 +309,7 @@ async def admin_approve_request(request_id: str, authorization: str = Header(Non
 
 
 @app.post("/api/admin/reject/{request_id}")
-async def admin_reject_request(
+def admin_reject_request(
     request_id: str,
     reason: str = Form("Timing mismatch or excessive break taken"),
     authorization: str = Header(None),
@@ -319,7 +326,7 @@ async def admin_reject_request(
 
 
 @app.get("/api/admin/download/{request_id}")
-async def admin_direct_download(request_id: str, token: str = None, authorization: str = Header(None), x_admin_token: str = Header(None)):
+def admin_direct_download(request_id: str, token: str = None, authorization: str = Header(None), x_admin_token: str = Header(None)):
     """Admin can download any file directly."""
     auth_token = token or x_admin_token or authorization
     if not is_valid_admin_token(auth_token):
@@ -341,7 +348,7 @@ async def admin_direct_download(request_id: str, token: str = None, authorizatio
 # =============================================================================
 
 @app.post("/api/master/login")
-async def master_login(username: str = Form(...), password: str = Form(...)):
+def master_login(username: str = Form(...), password: str = Form(...)):
     """Verifies Master Admin credentials from .env."""
     ok, token = verify_master_login(username.strip(), password.strip())
     if not ok:
@@ -350,7 +357,7 @@ async def master_login(username: str = Form(...), password: str = Form(...)):
 
 
 @app.get("/api/master/admins")
-async def master_get_admins(authorization: str = Header(None), x_master_token: str = Header(None)):
+def master_get_admins(authorization: str = Header(None), x_master_token: str = Header(None)):
     """Master Admin views all configured admin accounts."""
     token = x_master_token or authorization
     if not is_valid_master_token(token):
@@ -360,7 +367,7 @@ async def master_get_admins(authorization: str = Header(None), x_master_token: s
 
 
 @app.post("/api/master/admins/add")
-async def master_add_admin(
+def master_add_admin(
     username: str = Form(...),
     password: str = Form(...),
     name: str = Form(""),
@@ -379,7 +386,7 @@ async def master_add_admin(
 
 
 @app.post("/api/master/admins/update")
-async def master_update_admin(
+def master_update_admin(
     admin_id: str = Form(...),
     username: str = Form(...),
     password: str = Form(...),
@@ -399,7 +406,7 @@ async def master_update_admin(
 
 
 @app.post("/api/master/admins/delete")
-async def master_delete_admin(
+def master_delete_admin(
     admin_id: str = Form(...),
     authorization: str = Header(None),
     x_master_token: str = Header(None)
@@ -420,24 +427,24 @@ async def master_delete_admin(
 # =============================================================================
 
 @app.get("/api/releases")
-async def get_public_releases():
+def get_public_releases(refresh: int = 0):
     """Public endpoint to list all available ActMaster zip releases & updates (passwords hidden)."""
-    releases = list_all_releases(public_view=True)
+    releases = list_all_releases(public_view=True, force_refresh=bool(refresh))
     return JSONResponse({"success": True, "releases": releases})
 
 
 @app.get("/api/master/releases")
-async def get_master_releases(authorization: str = Header(None), x_master_token: str = Header(None)):
+def get_master_releases(refresh: int = 0, authorization: str = Header(None), x_master_token: str = Header(None)):
     """Master Admin endpoint to list all releases with visible passwords for management."""
     token = x_master_token or authorization
     if not is_valid_master_token(token):
         return JSONResponse({"success": False, "error": "Unauthorized. Master Admin access required."}, status_code=401)
-    releases = list_all_releases(public_view=False)
+    releases = list_all_releases(public_view=False, force_refresh=bool(refresh))
     return JSONResponse({"success": True, "releases": releases})
 
 
 @app.post("/api/releases/verify-password")
-async def verify_release_password(
+def verify_release_password(
     release_id: str = Form(...),
     password: str = Form("")
 ):
@@ -469,7 +476,7 @@ async def verify_release_password(
 
 
 @app.get("/api/releases/check-lock/{release_id}")
-async def check_release_lock(release_id: str):
+def check_release_lock(release_id: str):
     """Checks whether a release package is password-protected before attempting download."""
     rel = get_release_by_id(release_id)
     if not rel:
@@ -485,7 +492,7 @@ async def check_release_lock(release_id: str):
 
 
 @app.get("/api/releases/download/{release_id}")
-async def download_release_file(
+def download_release_file(
     release_id: str,
     dl_token: str = None,
     password: str = None,
@@ -550,7 +557,8 @@ async def master_upload_release(
         if not content:
             return JSONResponse({"success": False, "error": "Cannot upload an empty file."}, status_code=400)
         
-        rel_meta = save_release_file(
+        rel_meta = await run_in_threadpool(
+            save_release_file,
             original_filename=file.filename,
             file_bytes=content,
             title=title,
@@ -564,7 +572,7 @@ async def master_upload_release(
 
 
 @app.post("/api/master/releases/update-password")
-async def master_update_release_password(
+def master_update_release_password(
     release_id: str = Form(...),
     password: str = Form(""),
     authorization: str = Header(None),
@@ -582,7 +590,7 @@ async def master_update_release_password(
 
 
 @app.post("/api/master/releases/update-note")
-async def master_update_release_note(
+def master_update_release_note(
     release_id: str = Form(...),
     description: str = Form(""),
     title: str = Form(""),
@@ -601,7 +609,7 @@ async def master_update_release_note(
 
 
 @app.post("/api/master/releases/delete")
-async def master_delete_release(
+def master_delete_release(
     release_id: str = Form(...),
     authorization: str = Header(None),
     x_master_token: str = Header(None)

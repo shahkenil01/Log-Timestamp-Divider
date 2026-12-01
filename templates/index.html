@@ -1429,10 +1429,66 @@
       return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
     }
 
-    function uploadFormDataWithProgress(url, formData, headers, onProgress) {
+    async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+      const controller = new AbortController();
+      const outerSignal = options.signal;
+      let onOuterAbort = null;
+      if (outerSignal) {
+        if (outerSignal.aborted) {
+          controller.abort();
+        } else {
+          onOuterAbort = () => controller.abort();
+          outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+        }
+      }
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resp = await fetch(url, { ...options, signal: controller.signal });
+        return resp;
+      } catch (err) {
+        if (err && err.name === 'AbortError') {
+          if (outerSignal && outerSignal.aborted) {
+            throw err;
+          }
+          throw new Error(`Request timed out (${Math.round(timeoutMs / 1000)}s) — server may be restarting or busy.`);
+        }
+        throw new Error('Cannot reach server (connection failed or Render is down).');
+      } finally {
+        clearTimeout(timer);
+        if (outerSignal && onOuterAbort) {
+          outerSignal.removeEventListener('abort', onOuterAbort);
+        }
+      }
+    }
+
+    async function parseJsonSafe(resp) {
+      const text = await resp.text();
+      try {
+        return JSON.parse(text);
+      } catch (e) {
+        if (resp.status >= 502 && resp.status <= 504) {
+          throw new Error(`Server is waking up or unavailable (HTTP ${resp.status}). Please retry in a few seconds.`);
+        }
+        throw new Error(`Unexpected server response (HTTP ${resp.status}).`);
+      }
+    }
+
+    function renderTableErrorRow(tbodyEl, colspan, message, retryExpr) {
+      tbodyEl.innerHTML = `
+        <tr>
+          <td colspan="${colspan}" style="text-align: center; padding: 24px;">
+            <div style="color: #b91c1c; font-weight: 600; font-size: 0.85rem; margin-bottom: 6px;">⚠️ ${escapeHtml(message)}</div>
+            <div style="color: var(--gray-500); font-size: 0.75rem; margin-bottom: 10px;">If Render just restarted or internet is slow, click Retry below.</div>
+            <button type="button" class="btn btn-primary" style="width: auto; padding: 6px 16px; font-size: 0.78rem;" onclick="${retryExpr}">🔄 Retry Now</button>
+          </td>
+        </tr>`;
+    }
+
+    function uploadFormDataWithProgress(url, formData, headers, onProgress, timeoutMs = 90000) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', url, true);
+        xhr.timeout = timeoutMs;
         if (headers) {
           for (const [k, v] of Object.entries(headers)) {
             xhr.setRequestHeader(k, v);
@@ -1453,11 +1509,15 @@
               reject(new Error(res.error || `HTTP ${xhr.status}`));
             }
           } catch (err) {
-            reject(new Error(`Failed to parse response (Status ${xhr.status})`));
+            if (xhr.status >= 502 && xhr.status <= 504) {
+              reject(new Error(`Server unavailable / waking up (HTTP ${xhr.status}). Please retry.`));
+            } else {
+              reject(new Error(`Failed to parse response (Status ${xhr.status})`));
+            }
           }
         };
-        xhr.onerror = () => reject(new Error('Network error during upload. Please check connection.'));
-        xhr.ontimeout = () => reject(new Error('Upload request timed out.'));
+        xhr.onerror = () => reject(new Error('Network error during upload. Server may be unreachable or down.'));
+        xhr.ontimeout = () => reject(new Error('Request timed out — server took too long to respond.'));
         xhr.send(formData);
       });
     }
@@ -1553,8 +1613,8 @@
       formData.append('file', file);
 
       try {
-        const resp = await fetch('/api/inspect', { method: 'POST', body: formData });
-        const res = await resp.json();
+        const resp = await fetchWithTimeout('/api/inspect', { method: 'POST', body: formData }, 30000);
+        const res = await parseJsonSafe(resp);
         if (!res.success) throw new Error(res.error || 'Inspection failed');
 
         fileMetadata = res.data;
@@ -1580,7 +1640,7 @@
         triggerPreview();
       } catch (err) {
         showToast('Error inspecting file: ' + err.message, true);
-        fileMetaLabel.innerText = 'Failed to inspect file';
+        fileMetaLabel.innerText = 'Failed: ' + err.message;
       }
     }
 
@@ -1640,10 +1700,18 @@
       `;
     }
 
+    let previewAbortCtrl = null;
+
     async function triggerPreview() {
       if (!currentFile) return;
+      if (previewAbortCtrl) {
+        try { previewAbortCtrl.abort(); } catch (e) {}
+      }
+      const myCtrl = new AbortController();
+      previewAbortCtrl = myCtrl;
+
       btnPreview.disabled = true;
-      previewTableBody.innerHTML = `<tr><td colspan="3" style="text-align: center; color: var(--gray-500); padding: 24px;">Calculating preview (strictly max 50 rows)...</td></tr>`;
+      previewTableBody.innerHTML = `<tr><td colspan="3" style="text-align: center; color: var(--gray-500); padding: 24px;"><div class="spinner" style="border-top-color: #2563eb; margin: 0 auto 8px auto; width: 20px; height: 20px;"></div>Calculating preview (max 50 rows)...</td></tr>`;
 
       const formData = new FormData();
       formData.append('file', currentFile);
@@ -1661,8 +1729,12 @@
       formData.append('user_name', userNameInput.value.trim());
 
       try {
-        const resp = await fetch('/api/preview', { method: 'POST', body: formData });
-        const res = await resp.json();
+        const resp = await fetchWithTimeout('/api/preview', {
+          method: 'POST',
+          body: formData,
+          signal: myCtrl.signal
+        }, 30000);
+        const res = await parseJsonSafe(resp);
         if (!res.success) throw new Error(res.error || 'Preview failed');
 
         const stats = res.stats;
@@ -1682,6 +1754,8 @@
         });
         previewTableBody.innerHTML = rowsHtml;
       } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        previewTableBody.innerHTML = `<tr><td colspan="3" style="text-align: center; color: #b91c1c; padding: 24px;">⚠️ ${escapeHtml(err.message)}</td></tr>`;
         showToast('Preview error: ' + err.message, true);
       } finally {
         btnPreview.disabled = false;
@@ -1785,8 +1859,8 @@
       if (statusPollInterval) clearInterval(statusPollInterval);
       statusPollInterval = setInterval(async () => {
         try {
-          const resp = await fetch(`/api/request-status/${reqId}`);
-          const res = await resp.json();
+          const resp = await fetchWithTimeout(`/api/request-status/${reqId}`, {}, 8000);
+          const res = await parseJsonSafe(resp);
           if (res.success) {
             showApprovalStatus(res);
             if (res.status === 'APPROVED' || res.status === 'REJECTED') {
@@ -1914,57 +1988,72 @@
       showToast('Logged out of Admin');
     });
 
-    btnRefreshAdmin.addEventListener('click', () => loadAdminRequests());
+    btnRefreshAdmin.addEventListener('click', () => loadAdminRequests(true));
 
     // Date Filter Events
     adminDateFilter.addEventListener('change', () => {
       currentDateFilter = adminDateFilter.value || null;
-      loadAdminRequests();
+      loadAdminRequests(false);
     });
 
     btnDateToday.addEventListener('click', () => {
       adminDateFilter.value = todayStr;
       currentDateFilter = todayStr;
-      loadAdminRequests();
+      loadAdminRequests(false);
     });
 
     btnDateAll.addEventListener('click', () => {
       adminDateFilter.value = '';
       currentDateFilter = null;
-      loadAdminRequests();
+      loadAdminRequests(false);
     });
 
-    async function loadAdminRequests() {
+    let adminReqAbortCtrl = null;
+
+    async function loadAdminRequests(forceRefresh = false) {
       if (!adminToken && !masterToken) {
         showAdminLogin();
         return;
       }
-      const tokenToUse = adminToken || masterToken;
-      adminTableBody.innerHTML = `<tr><td colspan="9" style="text-align: center; color: var(--gray-500); padding: 24px;">Loading requests...</td></tr>`;
+      if (adminReqAbortCtrl) {
+        try { adminReqAbortCtrl.abort(); } catch (e) {}
+      }
+      const myCtrl = new AbortController();
+      adminReqAbortCtrl = myCtrl;
 
-      let url = '/api/admin/requests';
+      const tokenToUse = adminToken || masterToken;
+      adminTableBody.innerHTML = `<tr><td colspan="9" style="text-align: center; color: var(--gray-500); padding: 24px;"><div class="spinner" style="border-top-color: #2563eb; margin: 0 auto 8px auto; width: 20px; height: 20px;"></div>Loading requests...</td></tr>`;
+
+      const params = [];
       if (currentDateFilter) {
-        url += `?date=${encodeURIComponent(currentDateFilter)}`;
+        params.push(`date=${encodeURIComponent(currentDateFilter)}`);
         adminFilterStatusLabel.innerText = `Filtered: ${currentDateFilter}`;
       } else {
         adminFilterStatusLabel.innerText = 'Showing All Dates';
       }
+      if (forceRefresh) {
+        params.push('refresh=1');
+      }
+      const url = '/api/admin/requests' + (params.length ? '?' + params.join('&') : '');
 
       try {
-        const resp = await fetch(url, {
-          headers: { 'X-Admin-Token': tokenToUse }
-        });
+        const resp = await fetchWithTimeout(url, {
+          headers: { 'X-Admin-Token': tokenToUse },
+          signal: myCtrl.signal
+        }, 15000);
         if (resp.status === 401) {
           adminToken = null;
           localStorage.removeItem('divider_admin_token');
           showAdminLogin();
           return;
         }
-        const res = await resp.json();
-        if (!res.success) throw new Error(res.error);
+        const res = await parseJsonSafe(resp);
+        if (!res.success) throw new Error(res.error || 'Failed to load requests');
 
         renderAdminTable(res.requests);
       } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        renderTableErrorRow(adminTableBody, 9, err.message || 'Failed to fetch requests', 'loadAdminRequests(true)');
         showToast('Failed to load admin requests: ' + err.message, true);
       }
     }
@@ -2168,25 +2257,36 @@
       }
     });
 
+    let masterAdminsAbortCtrl = null;
+
     async function loadMasterAdmins() {
       if (!masterToken) return;
-      masterAdminsTableBody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--gray-400); padding: 24px;">Loading admins...</td></tr>`;
+      if (masterAdminsAbortCtrl) {
+        try { masterAdminsAbortCtrl.abort(); } catch (e) {}
+      }
+      const myCtrl = new AbortController();
+      masterAdminsAbortCtrl = myCtrl;
+
+      masterAdminsTableBody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--gray-400); padding: 24px;"><div class="spinner" style="border-top-color: #2563eb; margin: 0 auto 8px auto; width: 20px; height: 20px;"></div>Loading admins...</td></tr>`;
 
       try {
-        const resp = await fetch('/api/master/admins', {
-          headers: { 'X-Master-Token': masterToken }
-        });
+        const resp = await fetchWithTimeout('/api/master/admins', {
+          headers: { 'X-Master-Token': masterToken },
+          signal: myCtrl.signal
+        }, 15000);
         if (resp.status === 401) {
           masterToken = null;
           localStorage.removeItem('divider_master_token');
           showMasterLogin();
           return;
         }
-        const res = await resp.json();
-        if (!res.success) throw new Error(res.error);
+        const res = await parseJsonSafe(resp);
+        if (!res.success) throw new Error(res.error || 'Failed to load admins');
 
         renderMasterAdminsTable(res.admins);
       } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        renderTableErrorRow(masterAdminsTableBody, 5, err.message || 'Failed to load admins', 'loadMasterAdmins()');
         showToast('Failed to load admins: ' + err.message, true);
       }
     }
@@ -2274,14 +2374,22 @@
     });
 
     btnRefreshZipList.addEventListener('click', () => {
-      loadPublicReleases();
+      loadPublicReleases(true);
     });
 
     adminModal.addEventListener('click', (e) => {
       if (e.target === adminModal) adminModal.classList.remove('active');
     });
 
-    async function loadPublicReleases() {
+    let publicReleasesAbortCtrl = null;
+
+    async function loadPublicReleases(forceRefresh = false) {
+      if (publicReleasesAbortCtrl) {
+        try { publicReleasesAbortCtrl.abort(); } catch (e) {}
+      }
+      const myCtrl = new AbortController();
+      publicReleasesAbortCtrl = myCtrl;
+
       zipReleasesList.innerHTML = `
         <div style="text-align: center; color: var(--gray-400); padding: 36px;">
           <div class="spinner" style="border-top-color: #0284c7; margin: 0 auto 10px auto; width: 22px; height: 22px;"></div>
@@ -2289,14 +2397,17 @@
         </div>`;
 
       try {
-        const resp = await fetch('/api/releases');
-        const res = await resp.json();
+        const url = forceRefresh ? '/api/releases?refresh=1' : '/api/releases';
+        const resp = await fetchWithTimeout(url, { signal: myCtrl.signal }, 15000);
+        const res = await parseJsonSafe(resp);
         if (!res.success) throw new Error(res.error || 'Failed to fetch releases');
         renderPublicReleases(res.releases);
       } catch (err) {
+        if (err && err.name === 'AbortError') return;
         zipReleasesList.innerHTML = `
-          <div style="text-align: center; color: #ef4444; padding: 24px;">
-            ⚠️ Failed to load software releases: ${escapeHtml(err.message)}
+          <div style="text-align: center; padding: 24px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px;">
+            <div style="color: #b91c1c; font-weight: 600; font-size: 0.85rem; margin-bottom: 8px;">⚠️ Failed to load software releases: ${escapeHtml(err.message)}</div>
+            <button type="button" class="btn btn-primary" style="width: auto; padding: 6px 14px; font-size: 0.78rem;" onclick="loadPublicReleases(true)">🔄 Retry Now</button>
           </div>`;
       }
     }
@@ -2568,7 +2679,15 @@
       }
     });
 
-    async function loadMasterReleases() {
+    let masterReleasesAbortCtrl = null;
+
+    async function loadMasterReleases(forceRefresh = false) {
+      if (masterReleasesAbortCtrl) {
+        try { masterReleasesAbortCtrl.abort(); } catch (e) {}
+      }
+      const myCtrl = new AbortController();
+      masterReleasesAbortCtrl = myCtrl;
+
       masterReleasesList.innerHTML = `
         <div style="text-align: center; color: var(--gray-400); padding: 30px;">
           <div class="spinner" style="border-top-color: #2563eb; margin: 0 auto 10px auto; width: 20px; height: 20px;"></div>
@@ -2576,14 +2695,27 @@
         </div>`;
 
       try {
-        const resp = await fetch('/api/master/releases', {
-          headers: { 'X-Master-Token': masterToken }
-        });
-        const res = await resp.json();
+        const url = forceRefresh ? '/api/master/releases?refresh=1' : '/api/master/releases';
+        const resp = await fetchWithTimeout(url, {
+          headers: { 'X-Master-Token': masterToken },
+          signal: myCtrl.signal
+        }, 15000);
+        if (resp.status === 401) {
+          masterToken = null;
+          localStorage.removeItem('divider_master_token');
+          showMasterLogin();
+          return;
+        }
+        const res = await parseJsonSafe(resp);
         if (!res.success) throw new Error(res.error || 'Failed to fetch');
         renderMasterReleasesList(res.releases);
       } catch (err) {
-        masterReleasesList.innerHTML = `<div style="text-align: center; color: #ef4444; padding: 20px;">Failed to load releases: ${escapeHtml(err.message)}</div>`;
+        if (err && err.name === 'AbortError') return;
+        masterReleasesList.innerHTML = `
+          <div style="text-align: center; padding: 24px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px;">
+            <div style="color: #b91c1c; font-weight: 600; font-size: 0.85rem; margin-bottom: 8px;">⚠️ Failed to load releases: ${escapeHtml(err.message)}</div>
+            <button type="button" class="btn btn-primary" style="width: auto; padding: 6px 14px; font-size: 0.78rem;" onclick="loadMasterReleases(true)">🔄 Retry Now</button>
+          </div>`;
       }
     }
 
