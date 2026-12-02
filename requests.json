@@ -17,8 +17,8 @@
     "avg_minutes_per_log": 0.3,
     "first_timestamp": "2026-12-02 09:25:20",
     "last_timestamp": "2026-12-02 16:58:33",
-    "status": "PENDING",
-    "approved_at": null,
+    "status": "APPROVED",
+    "approved_at": "2026-12-02 17:23:52",
     "rejection_reason": null,
     "preview_comparisons": []
   },
