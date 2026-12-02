@@ -1,5 +1,28 @@
 [
   {
+    "id": "REQ-20261202-6CBB0A",
+    "created_at": "2026-12-02 18:04:44",
+    "user_name": "Yash Asodariya",
+    "filename": "changes_log_2026-12-02_Yash.xlsx",
+    "target_date": "2026-12-02",
+    "shift_start": "09:45",
+    "shift_end": "18:50",
+    "lunch_start": "13:00",
+    "lunch_end": "14:00",
+    "break2_enabled": false,
+    "break2_start": null,
+    "break2_end": null,
+    "num_rows": 1197,
+    "working_hours": 8.08,
+    "avg_minutes_per_log": 0.41,
+    "first_timestamp": "2026-12-02 09:54:42",
+    "last_timestamp": "2026-12-02 18:08:54",
+    "status": "PENDING",
+    "approved_at": null,
+    "rejection_reason": null,
+    "preview_comparisons": []
+  },
+  {
     "id": "REQ-20261202-E2C356",
     "created_at": "2026-12-02 18:02:50",
     "user_name": "Yash Asodariya",
