@@ -17,9 +17,9 @@
     "avg_minutes_per_log": 0.24,
     "first_timestamp": "2026-12-04 09:10:28",
     "last_timestamp": "2026-12-04 17:30:01",
-    "status": "PENDING",
+    "status": "REJECTED",
     "approved_at": null,
-    "rejection_reason": null,
+    "rejection_reason": "Excessive break timing or invalid shift hours",
     "preview_comparisons": []
   },
   {
