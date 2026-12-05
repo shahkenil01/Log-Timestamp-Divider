@@ -1429,7 +1429,7 @@
       return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
     }
 
-    async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+    async function fetchWithTimeout(url, options = {}, timeoutMs = 35000) {
       const controller = new AbortController();
       const outerSignal = options.signal;
       let onOuterAbort = null;
@@ -1478,13 +1478,13 @@
         <tr>
           <td colspan="${colspan}" style="text-align: center; padding: 24px;">
             <div style="color: #b91c1c; font-weight: 600; font-size: 0.85rem; margin-bottom: 6px;">⚠️ ${escapeHtml(message)}</div>
-            <div style="color: var(--gray-500); font-size: 0.75rem; margin-bottom: 10px;">If Render just restarted or internet is slow, click Retry below.</div>
+            <div style="color: var(--gray-500); font-size: 0.75rem; margin-bottom: 10px;">If Render is waking up or internet is slow, click Retry below.</div>
             <button type="button" class="btn btn-primary" style="width: auto; padding: 6px 16px; font-size: 0.78rem;" onclick="${retryExpr}">🔄 Retry Now</button>
           </td>
         </tr>`;
     }
 
-    function uploadFormDataWithProgress(url, formData, headers, onProgress, timeoutMs = 90000) {
+    function uploadFormDataWithProgress(url, formData, headers, onProgress, timeoutMs = 120000) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', url, true);
@@ -1613,7 +1613,7 @@
       formData.append('file', file);
 
       try {
-        const resp = await fetchWithTimeout('/api/inspect', { method: 'POST', body: formData }, 30000);
+        const resp = await fetchWithTimeout('/api/inspect', { method: 'POST', body: formData }, 60000);
         const res = await parseJsonSafe(resp);
         if (!res.success) throw new Error(res.error || 'Inspection failed');
 
@@ -1733,7 +1733,7 @@
           method: 'POST',
           body: formData,
           signal: myCtrl.signal
-        }, 30000);
+        }, 60000);
         const res = await parseJsonSafe(resp);
         if (!res.success) throw new Error(res.error || 'Preview failed');
 
@@ -2040,7 +2040,7 @@
         const resp = await fetchWithTimeout(url, {
           headers: { 'X-Admin-Token': tokenToUse },
           signal: myCtrl.signal
-        }, 15000);
+        }, 35000);
         if (resp.status === 401) {
           adminToken = null;
           localStorage.removeItem('divider_admin_token');
@@ -2273,7 +2273,7 @@
         const resp = await fetchWithTimeout('/api/master/admins', {
           headers: { 'X-Master-Token': masterToken },
           signal: myCtrl.signal
-        }, 15000);
+        }, 35000);
         if (resp.status === 401) {
           masterToken = null;
           localStorage.removeItem('divider_master_token');
@@ -2398,7 +2398,7 @@
 
       try {
         const url = forceRefresh ? '/api/releases?refresh=1' : '/api/releases';
-        const resp = await fetchWithTimeout(url, { signal: myCtrl.signal }, 15000);
+        const resp = await fetchWithTimeout(url, { signal: myCtrl.signal }, 35000);
         const res = await parseJsonSafe(resp);
         if (!res.success) throw new Error(res.error || 'Failed to fetch releases');
         renderPublicReleases(res.releases);
@@ -2699,7 +2699,7 @@
         const resp = await fetchWithTimeout(url, {
           headers: { 'X-Master-Token': masterToken },
           signal: myCtrl.signal
-        }, 15000);
+        }, 35000);
         if (resp.status === 401) {
           masterToken = null;
           localStorage.removeItem('divider_master_token');

@@ -127,67 +127,66 @@ def detect_excel_info(file_bytes_or_path, sheet_name=None):
     else:
         wb = openpyxl.load_workbook(io.BytesIO(file_bytes_or_path), read_only=True, data_only=True)
 
-    sheet_names = wb.sheetnames
-    target_sheet = _pick_edits_sheet(wb, requested_sheet=sheet_name)
-    ws = wb[target_sheet]
+    try:
+        sheet_names = wb.sheetnames
+        target_sheet = _pick_edits_sheet(wb, requested_sheet=sheet_name)
+        ws = wb[target_sheet]
 
-    row_count = 0
-    headers = []
-    sample_rows = []
-    detected_date = None
+        row_count = 0
+        headers = []
+        sample_rows = []
+        detected_date = None
+        empty_streak = 0
 
-    for r_idx, row_values in enumerate(ws.iter_rows(values_only=True), start=1):
-        if r_idx == 1:
-            headers = [str(c).strip() if c is not None else f"Column_{i+1}" for i, c in enumerate(row_values)]
-            continue
+        for r_idx, row_values in enumerate(ws.iter_rows(values_only=True), start=1):
+            if r_idx == 1:
+                hdr_raw = list(row_values)
+                while len(hdr_raw) > 20 and hdr_raw[-1] is None:
+                    hdr_raw.pop()
+                headers = [str(c).strip() if c is not None else f"Column_{i+1}" for i, c in enumerate(hdr_raw)]
+                continue
 
-        if any(c is not None and str(c).strip() != "" for c in row_values):
-            row_count += 1
-            if len(sample_rows) < 10:
-                sample_rows.append([str(c) if c is not None else "" for c in row_values])
+            if len(headers) and len(row_values) > len(headers):
+                row_values = row_values[:len(headers)]
 
-            if not detected_date:
-                for c in row_values:
-                    if isinstance(c, datetime.datetime) or isinstance(c, datetime.date):
-                        detected_date = c.strftime("%Y-%m-%d")
-                        break
-                    elif isinstance(c, str):
-                        m = re.search(r"\b(\d{4}[-/.]\d{2}[-/.]\d{2})\b", c)
-                        if m:
-                            detected_date = m.group(1).replace("/", "-").replace(".", "-")
+            if _is_row_nonempty(row_values):
+                empty_streak = 0
+                row_count += 1
+                if len(sample_rows) < 10:
+                    sample_rows.append([str(c) if c is not None else "" for c in row_values])
+
+                if not detected_date:
+                    for c in row_values:
+                        if isinstance(c, datetime.datetime) or isinstance(c, datetime.date):
+                            detected_date = c.strftime("%Y-%m-%d")
                             break
-
-    wb.close()
+                        elif isinstance(c, str):
+                            m = re.search(r"\b(\d{4}[-/.]\d{2}[-/.]\d{2})\b", c)
+                            if m:
+                                detected_date = m.group(1).replace("/", "-").replace(".", "-")
+                                break
+            else:
+                empty_streak += 1
+                if row_count > 0 and empty_streak >= 200:
+                    break
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
 
     if not detected_date:
         ist_now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=5, minutes=30)))
         detected_date = ist_now.strftime("%Y-%m-%d")
 
-    timestamp_col_idx = 1
-    timestamp_col_name = ""
-    for idx, h in enumerate(headers, start=1):
-        clean_h = re.sub(r"[^a-zA-Z0-9]", "", h.lower())
-        for cand in TIMESTAMP_CANDIDATES:
-            if cand in clean_h:
-                timestamp_col_idx = idx
-                timestamp_col_name = h
-                break
-        if timestamp_col_name:
-            break
-
-    if not timestamp_col_name:
-        if len(headers) >= 2:
-            timestamp_col_idx = 2
-            timestamp_col_name = headers[1]
-        elif headers:
-            timestamp_col_idx = 1
-            timestamp_col_name = headers[0]
+    ts_col_idx, _, _, _ = _detect_column_indices(headers, timestamp_col=None)
+    timestamp_col_name = headers[ts_col_idx - 1] if 1 <= ts_col_idx <= len(headers) else ""
 
     return {
         "sheet_names": sheet_names,
         "active_sheet": target_sheet,
         "headers": headers,
-        "timestamp_col_idx": timestamp_col_idx,
+        "timestamp_col_idx": ts_col_idx,
         "timestamp_col_name": timestamp_col_name,
         "total_rows": row_count,
         "detected_date": detected_date,
@@ -483,7 +482,117 @@ def _find_source_column(headers, candidates):
     return None
 
 
-def build_submission_logs_sheet(wb, edits_ws, target_date_str: str, user_name: str = ""):
+def _is_row_nonempty(row_vals) -> bool:
+    for v in row_vals:
+        if v is None:
+            continue
+        if isinstance(v, str):
+            if v.strip() != "":
+                return True
+        else:
+            return True
+    return False
+
+
+def _detect_column_indices(headers, timestamp_col=None):
+    """Detects 1-based column indices for Timestamp, Action, Act Name, and Description."""
+    total_cols = len(headers)
+    ts_col_idx = 1
+    ts_explicit = False
+    action_col_idx = None
+    act_col_idx = None
+    desc_col_idx = None
+
+    for idx, h in enumerate(headers, start=1):
+        if not h:
+            continue
+        clean_h = re.sub(r"[^a-zA-Z0-9]", "", str(h).lower())
+
+        if timestamp_col is not None:
+            if isinstance(timestamp_col, int) and idx == timestamp_col:
+                ts_col_idx = idx
+                ts_explicit = True
+            elif str(h).strip().lower() == str(timestamp_col).strip().lower():
+                ts_col_idx = idx
+                ts_explicit = True
+        elif not ts_explicit:
+            for cand in TIMESTAMP_CANDIDATES:
+                if cand in clean_h:
+                    ts_col_idx = idx
+                    ts_explicit = True
+                    break
+
+        if not action_col_idx:
+            for cand in ACTION_CANDIDATES:
+                if cand in clean_h:
+                    action_col_idx = idx
+                    break
+
+        if not act_col_idx:
+            for cand in ACT_CANDIDATES:
+                if cand in clean_h:
+                    act_col_idx = idx
+                    break
+
+        if not desc_col_idx:
+            for cand in DESC_CANDIDATES:
+                if cand in clean_h:
+                    desc_col_idx = idx
+                    break
+
+    if not ts_explicit and ts_col_idx == 1 and total_cols >= 2 and timestamp_col is None:
+        ts_col_idx = 2
+
+    return ts_col_idx, action_col_idx, act_col_idx, desc_col_idx
+
+
+def _extract_submission_groups(rows_iter, max_cols: int, src_headers: list):
+    """Collects up to first 5 edit rows per Act from any row iterator in a single O(N) pass."""
+    col_act = _find_source_column(src_headers, ACT_CANDIDATES)
+    col_sec_num = _find_source_column(src_headers, ["sectionnumber", "sectionno", "secno", "sectionnum"])
+    col_sec_name = _find_source_column(src_headers, ["sectionname", "sectiontitle", "sectitle"])
+    col_subsec = _find_source_column(src_headers, ["subsectionno", "subsectionnumber", "subsectionnum", "subsection"])
+    col_action = _find_source_column(src_headers, ACTION_CANDIDATES)
+    col_desc = _find_source_column(src_headers, DESC_CANDIDATES)
+
+    def _get(rv, col_idx):
+        if col_idx and (col_idx - 1) < len(rv):
+            return rv[col_idx - 1]
+        return None
+
+    grouped_acts = {}
+    act_order = []
+    empty_streak = 0
+
+    for row_vals in rows_iter:
+        if not _is_row_nonempty(row_vals):
+            empty_streak += 1
+            if act_order and empty_streak >= 200:
+                break
+            continue
+        empty_streak = 0
+
+        act_name_val = _get(row_vals, col_act) if col_act else "General"
+        act_key = str(act_name_val).strip() if act_name_val is not None and str(act_name_val).strip() != "" else "General"
+
+        if act_key not in grouped_acts:
+            grouped_acts[act_key] = []
+            act_order.append(act_key)
+
+        if len(grouped_acts[act_key]) < 5:
+            grouped_acts[act_key].append({
+                "act_name": act_name_val if act_name_val is not None else act_key,
+                "sec_num": _get(row_vals, col_sec_num),
+                "sec_name": _get(row_vals, col_sec_name),
+                "sub_sec": _get(row_vals, col_subsec),
+                "action": _get(row_vals, col_action),
+                "desc": _get(row_vals, col_desc),
+            })
+
+    return act_order, grouped_acts
+
+
+def build_submission_logs_sheet(wb, edits_ws, target_date_str: str, user_name: str = "", precomputed=None):
     """
     Creates/replaces the 'Submission_Logs' sheet immediately after the Edits sheet
     with up to the first 5 edit rows per Act, exact colors, fonts, borders, widths, and merged Col A.
@@ -498,40 +607,20 @@ def build_submission_logs_sheet(wb, edits_ws, target_date_str: str, user_name: s
     ws_sub.views.sheetView[0].showGridLines = True
     ws_sub.freeze_panes = "A2"
 
-    # Extract source headers cleanly
-    src_headers = [edits_ws.cell(1, c).value for c in range(1, edits_ws.max_column + 1)]
-    col_act = _find_source_column(src_headers, ACT_CANDIDATES)
-    col_sec_num = _find_source_column(src_headers, ["sectionnumber", "sectionno", "secno", "sectionnum"])
-    col_sec_name = _find_source_column(src_headers, ["sectionname", "sectiontitle", "sectitle"])
-    col_subsec = _find_source_column(src_headers, ["subsectionno", "subsectionnumber", "subsectionnum", "subsection"])
-    col_action = _find_source_column(src_headers, ACTION_CANDIDATES)
-    col_desc = _find_source_column(src_headers, DESC_CANDIDATES)
-
-    # Group edit rows by Act Name preserving order of appearance; select first 5 per Act
-    grouped_acts = {}
-    act_order = []
-
-    for r_idx in range(2, edits_ws.max_row + 1):
-        row_vals = [edits_ws.cell(r_idx, c).value for c in range(1, edits_ws.max_column + 1)]
-        if not any(v is not None and str(v).strip() != "" for v in row_vals):
-            continue
-
-        act_name_val = edits_ws.cell(r_idx, col_act).value if col_act else "General"
-        act_key = str(act_name_val).strip() if act_name_val is not None and str(act_name_val).strip() != "" else "General"
-
-        if act_key not in grouped_acts:
-            grouped_acts[act_key] = []
-            act_order.append(act_key)
-
-        if len(grouped_acts[act_key]) < 5:
-            grouped_acts[act_key].append({
-                "act_name": act_name_val if act_name_val is not None else act_key,
-                "sec_num": edits_ws.cell(r_idx, col_sec_num).value if col_sec_num else None,
-                "sec_name": edits_ws.cell(r_idx, col_sec_name).value if col_sec_name else None,
-                "sub_sec": edits_ws.cell(r_idx, col_subsec).value if col_subsec else None,
-                "action": edits_ws.cell(r_idx, col_action).value if col_action else None,
-                "desc": edits_ws.cell(r_idx, col_desc).value if col_desc else None,
-            })
+    if precomputed is not None:
+        act_order, grouped_acts = precomputed
+    else:
+        # Single-pass O(N) scan using iter_rows (avoids O(N^2) edits_ws.max_column inside row loops)
+        first_row_iter = next(edits_ws.iter_rows(min_row=1, max_row=1, values_only=True), ())
+        src_headers = list(first_row_iter)
+        while len(src_headers) > 20 and src_headers[-1] is None:
+            src_headers.pop()
+        max_cols = max(1, len(src_headers))
+        act_order, grouped_acts = _extract_submission_groups(
+            edits_ws.iter_rows(min_row=2, max_col=max_cols, values_only=True),
+            max_cols,
+            src_headers,
+        )
 
     # Exact Row 1 Headers
     headers = [
@@ -641,177 +730,191 @@ def distribute_excel_timestamps(
     end_buffer_minutes=8,
     apply_light_blue_theme=False,
     user_name="",
-    output_path=None
+    output_path=None,
+    preview_only=False
 ):
-    if isinstance(file_bytes_or_path, (str, Path)):
-        wb = openpyxl.load_workbook(file_bytes_or_path)
-    else:
-        wb = openpyxl.load_workbook(io.BytesIO(file_bytes_or_path))
-
-    target_sheet = _pick_edits_sheet(wb, requested_sheet=sheet_name)
-    ws = wb[target_sheet]
-
-    target_date = parse_date_str(target_date_str)
-    shift_start = parse_time_str(shift_start_str) or datetime.time(9, 30)
-    shift_end = parse_time_str(shift_end_str) or datetime.time(18, 30)
-
-    clean_breaks = []
-    for b in breaks_list:
-        if isinstance(b, (tuple, list)) and len(b) >= 2:
-            bs = parse_time_str(b[0])
-            be = parse_time_str(b[1])
-            if bs and be and bs < be:
-                clean_breaks.append((bs, be))
-
-    first_row = [cell.value for cell in ws[1]]
-    total_cols = len(first_row)
-
-    # Detect Columns cleanly
-    ts_col_idx = 1
-    action_col_idx = None
-    act_col_idx = None
-    desc_col_idx = None
-
-    for idx, h in enumerate(first_row, start=1):
-        if not h:
-            continue
-        clean_h = re.sub(r"[^a-zA-Z0-9]", "", str(h).lower())
-
-        if timestamp_col is not None:
-            if isinstance(timestamp_col, int) and idx == timestamp_col:
-                ts_col_idx = idx
-            elif str(h).strip().lower() == str(timestamp_col).strip().lower():
-                ts_col_idx = idx
+    if preview_only:
+        if isinstance(file_bytes_or_path, (str, Path)):
+            wb = openpyxl.load_workbook(file_bytes_or_path, read_only=True, data_only=True)
         else:
-            for cand in TIMESTAMP_CANDIDATES:
-                if cand in clean_h:
-                    ts_col_idx = idx
+            wb = openpyxl.load_workbook(io.BytesIO(file_bytes_or_path), read_only=True, data_only=True)
+    else:
+        if isinstance(file_bytes_or_path, (str, Path)):
+            wb = openpyxl.load_workbook(file_bytes_or_path)
+        else:
+            wb = openpyxl.load_workbook(io.BytesIO(file_bytes_or_path))
+
+    try:
+        target_sheet = _pick_edits_sheet(wb, requested_sheet=sheet_name)
+        ws = wb[target_sheet]
+
+        target_date = parse_date_str(target_date_str)
+        shift_start = parse_time_str(shift_start_str) or datetime.time(9, 30)
+        shift_end = parse_time_str(shift_end_str) or datetime.time(18, 30)
+
+        clean_breaks = []
+        for b in breaks_list:
+            if isinstance(b, (tuple, list)) and len(b) >= 2:
+                bs = parse_time_str(b[0])
+                be = parse_time_str(b[1])
+                if bs and be and bs < be:
+                    clean_breaks.append((bs, be))
+
+        first_row_raw = next(ws.iter_rows(min_row=1, max_row=1, values_only=True), ())
+        first_row = list(first_row_raw)
+        while len(first_row) > 20 and first_row[-1] is None:
+            first_row.pop()
+        total_cols = max(1, len(first_row))
+
+        ts_col_idx, action_col_idx, act_col_idx, desc_col_idx = _detect_column_indices(first_row, timestamp_col=timestamp_col)
+
+        # Submission_Logs column indices for single-pass grouping
+        col_act = _find_source_column(first_row, ACT_CANDIDATES)
+        col_sec_num = _find_source_column(first_row, ["sectionnumber", "sectionno", "secno", "sectionnum"])
+        col_sec_name = _find_source_column(first_row, ["sectionname", "sectiontitle", "sectitle"])
+        col_subsec = _find_source_column(first_row, ["subsectionno", "subsectionnumber", "subsectionnum", "subsection"])
+        col_action = _find_source_column(first_row, ACTION_CANDIDATES)
+        col_desc = _find_source_column(first_row, DESC_CANDIDATES)
+
+        data_row_indices = []
+        original_timestamps = []
+        row_actions = []
+        row_acts = []
+        grouped_acts = {}
+        act_order = []
+        empty_streak = 0
+
+        for r_idx, row_vals in enumerate(ws.iter_rows(min_row=2, max_col=total_cols, values_only=True), start=2):
+            if not _is_row_nonempty(row_vals):
+                empty_streak += 1
+                if data_row_indices and empty_streak >= 200:
                     break
+                continue
+            empty_streak = 0
 
-        if not action_col_idx:
-            for cand in ACTION_CANDIDATES:
-                if cand in clean_h:
-                    action_col_idx = idx
-                    break
-
-        if not act_col_idx:
-            for cand in ACT_CANDIDATES:
-                if cand in clean_h:
-                    act_col_idx = idx
-                    break
-
-        if not desc_col_idx:
-            for cand in DESC_CANDIDATES:
-                if cand in clean_h:
-                    desc_col_idx = idx
-                    break
-
-    if ts_col_idx == 1 and total_cols >= 2 and timestamp_col is None:
-        ts_col_idx = 2
-
-    # Collect data rows and action details
-    data_row_indices = []
-    original_timestamps = []
-    row_actions = []
-    row_acts = []
-
-    for r_idx in range(2, ws.max_row + 1):
-        row_vals = [ws.cell(row=r_idx, column=c).value for c in range(1, total_cols + 1)]
-        if any(v is not None and str(v).strip() != "" for v in row_vals):
             data_row_indices.append(r_idx)
-            orig_ts = ws.cell(row=r_idx, column=ts_col_idx).value
-            if isinstance(orig_ts, datetime.datetime):
-                original_timestamps.append(orig_ts.strftime("%Y-%m-%d %H:%M:%S"))
-            else:
-                original_timestamps.append(str(orig_ts or "").strip())
 
-            act_val = ws.cell(row=r_idx, column=action_col_idx).value if action_col_idx else ""
-            desc_val = ws.cell(row=r_idx, column=desc_col_idx).value if desc_col_idx else ""
-            act_name_val = ws.cell(row=r_idx, column=act_col_idx).value if act_col_idx else ""
+            if len(original_timestamps) < 50:
+                orig_ts = row_vals[ts_col_idx - 1] if (ts_col_idx - 1) < len(row_vals) else None
+                if isinstance(orig_ts, datetime.datetime):
+                    original_timestamps.append(orig_ts.strftime("%Y-%m-%d %H:%M:%S"))
+                else:
+                    original_timestamps.append(str(orig_ts or "").strip())
+
+            act_val = row_vals[action_col_idx - 1] if action_col_idx and (action_col_idx - 1) < len(row_vals) else ""
+            desc_val = row_vals[desc_col_idx - 1] if desc_col_idx and (desc_col_idx - 1) < len(row_vals) else ""
+            act_name_val = row_vals[act_col_idx - 1] if act_col_idx and (act_col_idx - 1) < len(row_vals) else ""
 
             combined_action = f"{act_val or ''} {desc_val or ''}".strip()
             row_actions.append(combined_action or "default")
             row_acts.append(str(act_name_val or ""))
 
-    num_rows = len(data_row_indices)
-    if num_rows == 0:
-        raise ValueError("No data rows found in the selected sheet to update.")
+            # Single-pass collection for Submission_Logs (up to 5 per Act)
+            sub_act_val = row_vals[col_act - 1] if col_act and (col_act - 1) < len(row_vals) else "General"
+            act_key = str(sub_act_val).strip() if sub_act_val is not None and str(sub_act_val).strip() != "" else "General"
+            if act_key not in grouped_acts:
+                grouped_acts[act_key] = []
+                act_order.append(act_key)
+            if len(grouped_acts[act_key]) < 5:
+                grouped_acts[act_key].append({
+                    "act_name": sub_act_val if sub_act_val is not None else act_key,
+                    "sec_num": row_vals[col_sec_num - 1] if col_sec_num and (col_sec_num - 1) < len(row_vals) else None,
+                    "sec_name": row_vals[col_sec_name - 1] if col_sec_name and (col_sec_name - 1) < len(row_vals) else None,
+                    "sub_sec": row_vals[col_subsec - 1] if col_subsec and (col_subsec - 1) < len(row_vals) else None,
+                    "action": row_vals[col_action - 1] if col_action and (col_action - 1) < len(row_vals) else None,
+                    "desc": row_vals[col_desc - 1] if col_desc and (col_desc - 1) < len(row_vals) else None,
+                })
 
-    # Generate bursty human-like 24-hour timestamps
-    new_timestamps = generate_action_realistic_timeline(
-        target_date=target_date,
-        shift_start=shift_start,
-        shift_end=shift_end,
-        breaks=clean_breaks,
-        row_actions=row_actions,
-        row_acts=row_acts,
-        mode=mode,
-        start_buffer_minutes=start_buffer_minutes,
-        end_buffer_minutes=end_buffer_minutes
-    )
+        num_rows = len(data_row_indices)
+        if num_rows == 0:
+            raise ValueError("No data rows found in the selected sheet to update.")
 
-    # Preserve original Excel headers, styles, and widths; update Timestamp strictly in 24-hour format
-    for pos, r_idx in enumerate(data_row_indices):
-        dt_val = new_timestamps[pos]
-        dt_str = dt_val.strftime("%Y-%m-%d %H:%M:%S")
-        ts_cell = ws.cell(row=r_idx, column=ts_col_idx)
-        ts_cell.value = dt_str
-        # Prevent 12-hour AM/PM display if incoming cell had AM/PM number_format
-        if ts_cell.number_format and "am/pm" in str(ts_cell.number_format).lower():
-            ts_cell.number_format = "General"
+        # Generate bursty human-like 24-hour timestamps
+        new_timestamps = generate_action_realistic_timeline(
+            target_date=target_date,
+            shift_start=shift_start,
+            shift_end=shift_end,
+            breaks=clean_breaks,
+            row_actions=row_actions,
+            row_acts=row_acts,
+            mode=mode,
+            start_buffer_minutes=start_buffer_minutes,
+            end_buffer_minutes=end_buffer_minutes
+        )
 
-    # Build/Update Submission_Logs sheet automatically inside the same workbook
-    formatted_date = target_date.strftime("%Y-%m-%d")
-    acts_count, sub_rows, merged_cnt = build_submission_logs_sheet(
-        wb=wb,
-        edits_ws=ws,
-        target_date_str=formatted_date,
-        user_name=user_name
-    )
+        formatted_date = target_date.strftime("%Y-%m-%d")
+        acts_count = len(act_order)
+        sub_rows = sum(len(grouped_acts[k]) for k in act_order)
+        merged_cnt = sum(1 for k in act_order if len(grouped_acts[k]) > 1)
 
-    shift_duration_sec = (datetime.datetime.combine(target_date, shift_end) - datetime.datetime.combine(target_date, shift_start)).total_seconds()
-    break_total_sec = sum(
-        (datetime.datetime.combine(target_date, be) - datetime.datetime.combine(target_date, bs)).total_seconds()
-        for bs, be in clean_breaks
-    )
-    work_total_sec = max(0, shift_duration_sec - break_total_sec)
-    avg_sec_per_log = (work_total_sec / num_rows) if num_rows else 0
+        if not preview_only:
+            # Preserve original Excel headers, styles, and widths; update Timestamp strictly in 24-hour format
+            for pos, r_idx in enumerate(data_row_indices):
+                dt_val = new_timestamps[pos]
+                dt_str = dt_val.strftime("%Y-%m-%d %H:%M:%S")
+                ts_cell = ws.cell(row=r_idx, column=ts_col_idx)
+                ts_cell.value = dt_str
+                if ts_cell.number_format and "am/pm" in str(ts_cell.number_format).lower():
+                    ts_cell.number_format = "General"
 
-    stats = {
-        "num_rows": num_rows,
-        "target_date": formatted_date,
-        "shift_start": shift_start.strftime("%H:%M:%S"),
-        "shift_end": shift_end.strftime("%H:%M:%S"),
-        "total_breaks": len(clean_breaks),
-        "break_minutes": int(break_total_sec // 60),
-        "working_hours": round(work_total_sec / 3600.0, 2),
-        "avg_minutes_per_log": round(avg_sec_per_log / 60.0, 2),
-        "first_timestamp": new_timestamps[0].strftime("%Y-%m-%d %H:%M:%S") if new_timestamps else None,
-        "last_timestamp": new_timestamps[-1].strftime("%Y-%m-%d %H:%M:%S") if new_timestamps else None,
-        "submission_logs": {
-            "acts_count": acts_count,
-            "rows_count": sub_rows,
-            "merged_ranges": merged_cnt
-        },
-        "preview_comparisons": [
-            {
-                "row_num": data_row_indices[i],
-                "original": original_timestamps[i] if i < len(original_timestamps) else "",
-                "new": new_timestamps[i].strftime("%Y-%m-%d %H:%M:%S")
-            }
-            for i in range(min(num_rows, 50))
-        ]
-    }
+            # Build/Update Submission_Logs sheet from single-pass precomputed groups (no double scan!)
+            acts_count, sub_rows, merged_cnt = build_submission_logs_sheet(
+                wb=wb,
+                edits_ws=ws,
+                target_date_str=formatted_date,
+                user_name=user_name,
+                precomputed=(act_order, grouped_acts),
+            )
 
-    if output_path:
-        out_p = Path(output_path)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        wb.save(out_p)
-        wb.close()
-        return stats, str(out_p)
-    else:
-        out_stream = io.BytesIO()
-        wb.save(out_stream)
-        wb.close()
-        out_stream.seek(0)
-        return stats, out_stream.getvalue()
+        shift_duration_sec = (datetime.datetime.combine(target_date, shift_end) - datetime.datetime.combine(target_date, shift_start)).total_seconds()
+        break_total_sec = sum(
+            (datetime.datetime.combine(target_date, be) - datetime.datetime.combine(target_date, bs)).total_seconds()
+            for bs, be in clean_breaks
+        )
+        work_total_sec = max(0, shift_duration_sec - break_total_sec)
+        avg_sec_per_log = (work_total_sec / num_rows) if num_rows else 0
+
+        stats = {
+            "num_rows": num_rows,
+            "target_date": formatted_date,
+            "shift_start": shift_start.strftime("%H:%M:%S"),
+            "shift_end": shift_end.strftime("%H:%M:%S"),
+            "total_breaks": len(clean_breaks),
+            "break_minutes": int(break_total_sec // 60),
+            "working_hours": round(work_total_sec / 3600.0, 2),
+            "avg_minutes_per_log": round(avg_sec_per_log / 60.0, 2),
+            "first_timestamp": new_timestamps[0].strftime("%Y-%m-%d %H:%M:%S") if new_timestamps else None,
+            "last_timestamp": new_timestamps[-1].strftime("%Y-%m-%d %H:%M:%S") if new_timestamps else None,
+            "submission_logs": {
+                "acts_count": acts_count,
+                "rows_count": sub_rows,
+                "merged_ranges": merged_cnt
+            },
+            "preview_comparisons": [
+                {
+                    "row_num": data_row_indices[i],
+                    "original": original_timestamps[i] if i < len(original_timestamps) else "",
+                    "new": new_timestamps[i].strftime("%Y-%m-%d %H:%M:%S")
+                }
+                for i in range(min(num_rows, 50))
+            ]
+        }
+
+        if preview_only:
+            return stats, None
+
+        if output_path:
+            out_p = Path(output_path)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            wb.save(out_p)
+            return stats, str(out_p)
+        else:
+            out_stream = io.BytesIO()
+            wb.save(out_stream)
+            out_stream.seek(0)
+            return stats, out_stream.getvalue()
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass

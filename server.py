@@ -61,11 +61,19 @@ from storage import (
 TEMPLATES_DIR = BASE_DIR / "templates"
 INDEX_HTML = TEMPLATES_DIR / "index.html"
 
+# Ensure logs flush immediately in cloud environments like Render
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+
 app = FastAPI(title="Log Timestamp Divider with Admin Approval & Master Control", version="2.5.0")
 
 # Prepare directories immediately & warm-sync cloud data in background so server binds port instantly
 init_storage(sync_cloud=False)
 threading.Thread(target=init_storage, kwargs={"sync_cloud": True}, daemon=True).start()
+print("[Server] FastAPI initialized; background cloud warm-sync started.", flush=True)
 
 app.add_middleware(
     CORSMiddleware,
@@ -74,6 +82,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.get("/health")
+def health_check():
+    """Fast non-blocking health endpoint for Render checks & instant status probing."""
+    return JSONResponse({"ok": True, "status": "healthy"})
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -92,8 +106,10 @@ async def inspect_excel(file: UploadFile = File(...), sheet_name: str = Form(Non
         content = await file.read()
         info = await run_in_threadpool(detect_excel_info, content, sheet_name=sheet_name)
         info["filename"] = file.filename
+        print(f"[Inspect] {file.filename}: {info.get('total_rows', 0)} rows", flush=True)
         return JSONResponse({"success": True, "data": info})
     except Exception as exc:
+        print(f"[Inspect Error] {file.filename}: {exc}", flush=True)
         return JSONResponse({"success": False, "error": str(exc)}, status_code=400)
 
 
@@ -116,7 +132,7 @@ async def preview_distribution(
     apply_theme: str = Form("false"),
     user_name: str = Form("")
 ):
-    """Calculates timestamps and returns preview comparisons strictly limited to 50 rows."""
+    """Calculates fast read-only timestamp preview (no workbook rebuild/save) capped at 50 rows."""
     try:
         content = await file.read()
         breaks = [(lunch_start, lunch_end)]
@@ -136,14 +152,17 @@ async def preview_distribution(
             start_buffer_minutes=start_buffer,
             end_buffer_minutes=end_buffer,
             apply_light_blue_theme=(apply_theme.lower() == "true"),
-            user_name=user_name.strip()
+            user_name=user_name.strip(),
+            preview_only=True
         )
 
         # Strictly cap preview comparisons to 50 rows max
         stats["preview_comparisons"] = stats.get("preview_comparisons", [])[:50]
+        print(f"[Preview] {file.filename}: {stats.get('num_rows', 0)} rows", flush=True)
 
         return JSONResponse({"success": True, "stats": stats})
     except Exception as exc:
+        print(f"[Preview Error] {file.filename}: {exc}", flush=True)
         return JSONResponse({"success": False, "error": str(exc)}, status_code=400)
 
 
@@ -213,9 +232,11 @@ async def submit_approval_request(
             stats=stats,
             excel_bytes=out_bytes
         )
+        print(f"[Submit] {req_data.get('id')} user={clean_user} rows={stats.get('num_rows', 0)}", flush=True)
 
         return JSONResponse({"success": True, "request": req_data})
     except Exception as exc:
+        print(f"[Submit Error] user={clean_user} file={file.filename}: {exc}", flush=True)
         return JSONResponse({"success": False, "error": str(exc)}, status_code=400)
 
 
