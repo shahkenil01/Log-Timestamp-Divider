@@ -7,8 +7,9 @@ Generates genuinely human-like, non-predictable timestamps in strict 24-hour for
    (6-14m) pauses appear realistically across the shift — especially on Act switches and Bulk Deletes.
 3. Strict Shift Boundary Guarantee: Never places logs during Lunch/Tea breaks and never overflows
    past Shift End time, even for 2,000+ log files.
-4. Auto Submission_Logs Sheet: Extracts up to 5 first edits per Act into a styled 'Submission_Logs'
-   worksheet while keeping the original Edits sheet formatting untouched.
+4. Auto Submission_Logs Sheet: Selects up to 4 diverse, randomly chosen logs per Act (prioritizing
+   Edit, Delete, Split/Merge/Sub-section over Bulk Delete or all-Insert patterns) while keeping
+   them in strict sequential row order inside a styled 'Submission_Logs' worksheet.
 """
 
 import io
@@ -546,56 +547,199 @@ def _detect_column_indices(headers, timestamp_col=None):
     return ts_col_idx, action_col_idx, act_col_idx, desc_col_idx
 
 
-def _extract_submission_groups(rows_iter, max_cols: int, src_headers: list):
-    """Collects up to first 5 edit rows per Act from any row iterator in a single O(N) pass."""
-    col_act = _find_source_column(src_headers, ACT_CANDIDATES)
-    col_sec_num = _find_source_column(src_headers, ["sectionnumber", "sectionno", "secno", "sectionnum"])
-    col_sec_name = _find_source_column(src_headers, ["sectionname", "sectiontitle", "sectitle"])
-    col_subsec = _find_source_column(src_headers, ["subsectionno", "subsectionnumber", "subsectionnum", "subsection"])
-    col_action = _find_source_column(src_headers, ACTION_CANDIDATES)
-    col_desc = _find_source_column(src_headers, DESC_CANDIDATES)
+def _classify_submission_action(action_val, desc_val="") -> str:
+    """Classifies row Action for Submission_Logs diversity (checks Action column first)."""
+    a_text = str(action_val or "").lower().strip()
+    t = a_text if a_text else str(desc_val or "").lower().strip()
+    if "bulk delete" in t or "bulk clear" in t:
+        return "bulk_delete"
+    if "delete" in t or "remove" in t:
+        return "delete"
+    if "edit" in t or "update" in t or "modify" in t:
+        return "edit"
+    if "split" in t or "merge" in t or "review" in t or "format" in t:
+        return "transform"
+    if "sub-section" in t or "subsection" in t or "add sub" in t:
+        return "sub_add"
+    if "insert" in t or "add" in t or "new" in t:
+        return "insert"
+    return "other"
 
-    def _get(rv, col_idx):
-        if col_idx and (col_idx - 1) < len(rv):
-            return rv[col_idx - 1]
+
+def _select_diverse_sequential_logs(entries: list, max_rows: int = 4, rng=None) -> list:
+    """
+    Randomly selects up to `max_rows` (4) logs from an Act while:
+    1. Avoiding repetitive Bulk Delete / all-Insert patterns when other actions exist.
+    2. Prioritizing ~1 random Edit + ~1 random Delete + Transform/Sub-add variety.
+    3. Preserving the exact chronological/sequential row order (_seq ascending).
+    """
+    if len(entries) <= max_rows:
+        return sorted(entries, key=lambda e: e["_seq"])
+
+    if rng is None:
+        rng = random.Random()
+
+    buckets = {
+        "bulk_delete": [],
+        "delete": [],
+        "edit": [],
+        "transform": [],
+        "sub_add": [],
+        "insert": [],
+        "other": [],
+    }
+    for e in entries:
+        cat = _classify_submission_action(e.get("action"), e.get("desc"))
+        buckets[cat].append(e)
+
+    non_bulk = [
+        e for cat, lst in buckets.items() if cat != "bulk_delete" for e in lst
+    ]
+    # Prefer non-Bulk Delete rows whenever at least 4 non-bulk rows exist
+    use_non_bulk_only = len(non_bulk) >= max_rows
+
+    chosen = []
+    chosen_seqs = set()
+
+    def _pick_from(cands):
+        avail = [c for c in cands if c["_seq"] not in chosen_seqs]
+        if not avail:
+            return False
+        picked = rng.choice(avail)
+        chosen.append(picked)
+        chosen_seqs.add(picked["_seq"])
+        return True
+
+    # 1. Pick 1 random Edit (prefer explicit 'edit' label first if available, else update/modify)
+    explicit_edits = [e for e in buckets["edit"] if "edit" in str(e.get("action") or "").lower()]
+    if not _pick_from(explicit_edits):
+        _pick_from(buckets["edit"])
+
+    # 2. Pick 1 random single Delete (never Bulk Delete unless insufficient rows overall)
+    if len(chosen) < max_rows:
+        _pick_from(buckets["delete"])
+
+    # 3. Pick 1 random Transform / Add Sub-section / Other for variety
+    if len(chosen) < max_rows:
+        _pick_from(buckets["transform"] + buckets["sub_add"] + buckets["other"])
+
+    # 4. Fill remaining slots prioritizing non-insert actions (so sheets heavy on Inserts stay balanced)
+    if len(chosen) < max_rows:
+        non_insert_pools = [
+            buckets["edit"],
+            buckets["transform"],
+            buckets["sub_add"],
+            buckets["delete"],
+            buckets["other"],
+        ]
+        # Optionally include at most 1 random Insert if Act has mix, otherwise prefer non-inserts first
+        if buckets["insert"] and len(chosen) == max_rows - 1 and rng.random() < 0.40:
+            _pick_from(buckets["insert"])
+
+        while len(chosen) < max_rows:
+            rng.shuffle(non_insert_pools)
+            picked_any = False
+            for pool in non_insert_pools:
+                if _pick_from(pool):
+                    picked_any = True
+                    break
+            if not picked_any:
+                break
+
+    # 5. Fill remaining slots randomly across Insert rows (spread across the Act, never fixed first rows)
+    if len(chosen) < max_rows:
+        avail_ins = [e for e in buckets["insert"] if e["_seq"] not in chosen_seqs]
+        need = max_rows - len(chosen)
+        if avail_ins:
+            for item in rng.sample(avail_ins, min(need, len(avail_ins))):
+                chosen.append(item)
+                chosen_seqs.add(item["_seq"])
+
+    # 6. Last-resort fallback if fewer than 4 non-bulk rows existed in a >4 row Act
+    if len(chosen) < max_rows and not use_non_bulk_only:
+        avail_bulk = [e for e in buckets["bulk_delete"] if e["_seq"] not in chosen_seqs]
+        need = max_rows - len(chosen)
+        if avail_bulk:
+            for item in rng.sample(avail_bulk, min(need, len(avail_bulk))):
+                chosen.append(item)
+                chosen_seqs.add(item["_seq"])
+
+    # Always preserve original sequential row order within the Act
+    chosen.sort(key=lambda e: e["_seq"])
+    return chosen
+
+
+def _new_submission_collector(src_headers: list) -> dict:
+    return {
+        "col_act": _find_source_column(src_headers, ACT_CANDIDATES),
+        "col_sec_num": _find_source_column(src_headers, ["sectionnumber", "sectionno", "secno", "sectionnum"]),
+        "col_sec_name": _find_source_column(src_headers, ["sectionname", "sectiontitle", "sectitle"]),
+        "col_subsec": _find_source_column(src_headers, ["subsectionno", "subsectionnumber", "subsectionnum", "subsection"]),
+        "col_action": _find_source_column(src_headers, ACTION_CANDIDATES),
+        "col_desc": _find_source_column(src_headers, DESC_CANDIDATES),
+        "grouped_raw": {},
+        "act_order": [],
+        "seq": 0,
+    }
+
+
+def _collect_submission_row(collector: dict, row_vals) -> None:
+    def _get(col_idx):
+        if col_idx and (col_idx - 1) < len(row_vals):
+            return row_vals[col_idx - 1]
         return None
 
-    grouped_acts = {}
-    act_order = []
+    act_name_val = _get(collector["col_act"]) if collector["col_act"] else "General"
+    act_key = str(act_name_val).strip() if act_name_val is not None and str(act_name_val).strip() != "" else "General"
+
+    if act_key not in collector["grouped_raw"]:
+        collector["grouped_raw"][act_key] = []
+        collector["act_order"].append(act_key)
+
+    collector["seq"] += 1
+    collector["grouped_raw"][act_key].append({
+        "_seq": collector["seq"],
+        "act_name": act_name_val if act_name_val is not None else act_key,
+        "sec_num": _get(collector["col_sec_num"]),
+        "sec_name": _get(collector["col_sec_name"]),
+        "sub_sec": _get(collector["col_subsec"]),
+        "action": _get(collector["col_action"]),
+        "desc": _get(collector["col_desc"]),
+    })
+
+
+def _finalize_submission_groups(collector: dict, max_per_act: int = 4, rng=None):
+    selected = {}
+    for act_key in collector["act_order"]:
+        selected[act_key] = _select_diverse_sequential_logs(
+            collector["grouped_raw"][act_key],
+            max_rows=max_per_act,
+            rng=rng,
+        )
+    return collector["act_order"], selected
+
+
+def _extract_submission_groups(rows_iter, max_cols: int, src_headers: list, max_per_act: int = 4, rng=None):
+    """Collects rows across each Act in O(N) and picks up to 4 diverse sequential random logs per Act."""
+    collector = _new_submission_collector(src_headers)
     empty_streak = 0
 
     for row_vals in rows_iter:
         if not _is_row_nonempty(row_vals):
             empty_streak += 1
-            if act_order and empty_streak >= 200:
+            if collector["act_order"] and empty_streak >= 200:
                 break
             continue
         empty_streak = 0
+        _collect_submission_row(collector, row_vals)
 
-        act_name_val = _get(row_vals, col_act) if col_act else "General"
-        act_key = str(act_name_val).strip() if act_name_val is not None and str(act_name_val).strip() != "" else "General"
-
-        if act_key not in grouped_acts:
-            grouped_acts[act_key] = []
-            act_order.append(act_key)
-
-        if len(grouped_acts[act_key]) < 5:
-            grouped_acts[act_key].append({
-                "act_name": act_name_val if act_name_val is not None else act_key,
-                "sec_num": _get(row_vals, col_sec_num),
-                "sec_name": _get(row_vals, col_sec_name),
-                "sub_sec": _get(row_vals, col_subsec),
-                "action": _get(row_vals, col_action),
-                "desc": _get(row_vals, col_desc),
-            })
-
-    return act_order, grouped_acts
+    return _finalize_submission_groups(collector, max_per_act=max_per_act, rng=rng)
 
 
 def build_submission_logs_sheet(wb, edits_ws, target_date_str: str, user_name: str = "", precomputed=None):
     """
     Creates/replaces the 'Submission_Logs' sheet immediately after the Edits sheet
-    with up to the first 5 edit rows per Act, exact colors, fonts, borders, widths, and merged Col A.
+    with up to 4 diverse, sequential, randomly picked logs per Act and merged Col A.
     """
     # Remove any prior Submission_Logs sheet so no duplicate 'Submission_Logs1' gets created
     for sname in list(wb.sheetnames):
@@ -768,20 +912,13 @@ def distribute_excel_timestamps(
 
         ts_col_idx, action_col_idx, act_col_idx, desc_col_idx = _detect_column_indices(first_row, timestamp_col=timestamp_col)
 
-        # Submission_Logs column indices for single-pass grouping
-        col_act = _find_source_column(first_row, ACT_CANDIDATES)
-        col_sec_num = _find_source_column(first_row, ["sectionnumber", "sectionno", "secno", "sectionnum"])
-        col_sec_name = _find_source_column(first_row, ["sectionname", "sectiontitle", "sectitle"])
-        col_subsec = _find_source_column(first_row, ["subsectionno", "subsectionnumber", "subsectionnum", "subsection"])
-        col_action = _find_source_column(first_row, ACTION_CANDIDATES)
-        col_desc = _find_source_column(first_row, DESC_CANDIDATES)
+        # Shared single-pass collector for Submission_Logs (4 diverse sequential rows per Act)
+        sub_collector = _new_submission_collector(first_row)
 
         data_row_indices = []
         original_timestamps = []
         row_actions = []
         row_acts = []
-        grouped_acts = {}
-        act_order = []
         empty_streak = 0
 
         for r_idx, row_vals in enumerate(ws.iter_rows(min_row=2, max_col=total_cols, values_only=True), start=2):
@@ -809,21 +946,9 @@ def distribute_excel_timestamps(
             row_actions.append(combined_action or "default")
             row_acts.append(str(act_name_val or ""))
 
-            # Single-pass collection for Submission_Logs (up to 5 per Act)
-            sub_act_val = row_vals[col_act - 1] if col_act and (col_act - 1) < len(row_vals) else "General"
-            act_key = str(sub_act_val).strip() if sub_act_val is not None and str(sub_act_val).strip() != "" else "General"
-            if act_key not in grouped_acts:
-                grouped_acts[act_key] = []
-                act_order.append(act_key)
-            if len(grouped_acts[act_key]) < 5:
-                grouped_acts[act_key].append({
-                    "act_name": sub_act_val if sub_act_val is not None else act_key,
-                    "sec_num": row_vals[col_sec_num - 1] if col_sec_num and (col_sec_num - 1) < len(row_vals) else None,
-                    "sec_name": row_vals[col_sec_name - 1] if col_sec_name and (col_sec_name - 1) < len(row_vals) else None,
-                    "sub_sec": row_vals[col_subsec - 1] if col_subsec and (col_subsec - 1) < len(row_vals) else None,
-                    "action": row_vals[col_action - 1] if col_action and (col_action - 1) < len(row_vals) else None,
-                    "desc": row_vals[col_desc - 1] if col_desc and (col_desc - 1) < len(row_vals) else None,
-                })
+            _collect_submission_row(sub_collector, row_vals)
+
+        act_order, grouped_acts = _finalize_submission_groups(sub_collector, max_per_act=4)
 
         num_rows = len(data_row_indices)
         if num_rows == 0:
