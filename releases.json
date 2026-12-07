@@ -1,5 +1,21 @@
 [
   {
+    "id": "472225841",
+    "filename": "Quick_PDF_Extractor.zip",
+    "stored_name": "Quick_PDF_Extractor.zip",
+    "title": "Quick_PDF_Extractor",
+    "description": "",
+    "file_size": 289853970,
+    "file_size_formatted": "276.4 MB",
+    "uploaded_by": "AutomationPagluTeam",
+    "created_at": "2026-12-07 17:22:31",
+    "download_url": "https://github.com/shahkenil01/Log-Timestamp-Divider/releases/download/v20261207-172231/Quick_PDF_Extractor.zip",
+    "asset_id": 845328056,
+    "tag_name": "v20261207-172231",
+    "download_password": "ji",
+    "has_password": true
+  },
+  {
     "id": "470333950",
     "filename": "Update_and_Start_ActMaster.bat",
     "stored_name": "Update_and_Start_ActMaster.bat",
@@ -8,7 +24,7 @@
     "file_size": 282635,
     "file_size_formatted": "276.0 KB",
     "uploaded_by": "AutomationPagluTeam",
-    "created_at": "2026-12-05 18:43:08",
+    "created_at": "2026-12-05 18:43:09",
     "download_url": "https://github.com/shahkenil01/Log-Timestamp-Divider/releases/download/v20261205-184308/Update_and_Start_ActMaster.bat",
     "asset_id": 836747464,
     "tag_name": "v20261205-184308",
