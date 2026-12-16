@@ -1,5 +1,28 @@
 [
   {
+    "id": "REQ-20261216-F88D74",
+    "created_at": "2026-12-16 17:41:28",
+    "user_name": "Kenil",
+    "filename": "changes_log_2026-12-16_Kenil.xlsx",
+    "target_date": "2026-12-16",
+    "shift_start": "09:02",
+    "shift_end": "17:20",
+    "lunch_start": "13:00",
+    "lunch_end": "13:30",
+    "break2_enabled": false,
+    "break2_start": null,
+    "break2_end": null,
+    "num_rows": 1431,
+    "working_hours": 7.8,
+    "avg_minutes_per_log": 0.33,
+    "first_timestamp": "2026-12-16 09:11:12",
+    "last_timestamp": "2026-12-16 16:44:10",
+    "status": "PENDING",
+    "approved_at": null,
+    "rejection_reason": null,
+    "preview_comparisons": []
+  },
+  {
     "id": "REQ-20261216-0EC92F",
     "created_at": "2026-12-16 17:41:15",
     "user_name": "Divyansh",
