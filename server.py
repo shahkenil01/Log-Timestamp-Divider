@@ -128,7 +128,7 @@ async def preview_distribution(
     timestamp_col: str = Form(None),
     mode: str = Form("natural"),
     start_buffer: int = Form(8),
-    end_buffer: int = Form(8),
+    end_buffer: int = Form(3),
     apply_theme: str = Form("false"),
     user_name: str = Form("")
 ):
@@ -182,7 +182,7 @@ async def submit_approval_request(
     timestamp_col: str = Form(None),
     mode: str = Form("natural"),
     start_buffer: int = Form(8),
-    end_buffer: int = Form(8),
+    end_buffer: int = Form(3),
     apply_theme: str = Form("false")
 ):
     """

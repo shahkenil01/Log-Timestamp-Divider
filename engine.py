@@ -204,14 +204,15 @@ def generate_action_realistic_timeline(
     row_acts=None,
     mode="natural",
     start_buffer_minutes=8,
-    end_buffer_minutes=8,
+    end_buffer_minutes=3,
     random_seed=None
 ):
     """
     Generates authentic human-like, bursty 24-hour timestamps strictly within working shift windows:
-    - Multiple rapid logs can happen within a single minute (e.g., 4-15 logs/min during bursts/imports).
-    - Natural pauses vary widely: quick transitions (18-75s), medium section reviews (2-5m),
-      and deep study/gazette pauses (6-13m) — never a robotic fixed 1-2 minute interval.
+    - Ends cleanly ~3-4 minutes before shift_end (when default end_buffer_minutes=3).
+    - New Act title changes get a 4-5 minute pause before the first log of the new Act.
+    - Immediately after a new Act (and in normal bursts), 2-3 rapid entries fall within ~10-15s,
+      followed by a ~30-40s pause (with occasional 2-3+ min reading/review pauses across the shift).
     - Guarantees strictly ascending timestamps within [d_start, d_end] and zero logs in break windows.
     """
     num_rows = len(row_actions)
@@ -279,15 +280,16 @@ def generate_action_realistic_timeline(
         offsets = [step * (i + 1) for i in range(num_rows)]
     else:
         types = [classify_action(a) for a in row_actions]
-        unique_acts = {str(a or "").strip().lower() for a in (row_acts or []) if str(a or "").strip()}
-        multi_row_acts = bool(unique_acts) and (num_rows / len(unique_acts)) >= 6.0
 
-        # Decide burst vs pause boundaries naturally
-        is_pause = [False] * (num_rows - 1)
-        burst_counter = 0
-        # Allow 4-8+ rapid logs per burst in small/medium files, 10-22+ in large files
-        avg_burst = 14 if num_rows > 500 else (7 if num_rows > 120 else 5)
-        next_burst_len = rng.randint(max(4, avg_burst - 1), avg_burst + 3)
+        # Classify every consecutive gap with natural human rhythm:
+        # - Act title change  -> 4-5 min delay, then 2-3 rapid (10-15s) entries, then 30-40s pause
+        # - Within an Act     -> bursts of 2-3 rapid (10-15s) entries separated by 30-40s or 2-3 min pauses
+        # - Bulk delete       -> 2-3.5 min preparation pause
+        gap_kinds = []
+        raw_gaps = []
+        entries_since_pause = 1  # row 0 is the 1st entry of the initial burst
+        next_burst_len = rng.randint(2, 3)
+        post_act_protected = False
 
         for i in range(1, num_rows):
             cur_type = types[i]
@@ -296,109 +298,120 @@ def generate_action_realistic_timeline(
             cur_act = str(row_acts[i] or "").strip().lower() if row_acts else ""
             act_changed = bool(prev_act and cur_act and prev_act != cur_act)
 
-            burst_counter += 1
-
-            # Trigger pauses on true multi-row Act switches (after >=3 burst logs), before bulk deletes, or when burst finishes
-            trigger_act_pause = multi_row_acts and act_changed and burst_counter >= 3
-            if trigger_act_pause or cur_type == "bulk_delete" or (prev_type == "bulk_delete" and cur_type != "insert_provision"):
-                is_pause[i - 1] = True
-                burst_counter = 0
-                next_burst_len = rng.randint(max(4, avg_burst - 1), avg_burst + 4)
-            elif burst_counter >= next_burst_len:
-                if cur_type == "insert_provision" and prev_type == "insert_provision" and num_rows > 400 and rng.random() < 0.45:
-                    next_burst_len += rng.randint(4, 12)
+            if act_changed:
+                gap_kinds.append("act_change")
+                raw_gaps.append(rng.uniform(240.0, 300.0))  # 4-5 minutes on new Act title
+                entries_since_pause = 1
+                next_burst_len = rng.randint(2, 3)
+                post_act_protected = True
+            elif cur_type == "bulk_delete":
+                gap_kinds.append("bulk_delete")
+                raw_gaps.append(rng.uniform(120.0, 210.0))  # 2-3.5 minutes before bulk delete
+                entries_since_pause = 1
+                next_burst_len = rng.randint(2, 3)
+                post_act_protected = False
+            elif entries_since_pause >= next_burst_len or (prev_type == "bulk_delete" and cur_type != "insert_provision"):
+                if post_act_protected:
+                    # First pause after the 2-3 rapid entries of a new Act: 30-40s
+                    gap_kinds.append("short_pause_locked")
+                    raw_gaps.append(rng.uniform(30.0, 40.0))
+                    post_act_protected = False
+                elif rng.random() < 0.72:
+                    gap_kinds.append("short_pause")
+                    raw_gaps.append(rng.uniform(30.0, 40.0))  # 30-40s randomized pause
                 else:
-                    is_pause[i - 1] = True
-                    burst_counter = 0
-                    next_burst_len = rng.randint(max(4, avg_burst - 1), avg_burst + 4)
-
-        # Ensure at least some realistic pauses exist even in short multi-row logs
-        if num_rows >= 8 and sum(is_pause) == 0:
-            is_pause[num_rows // 2] = True
-
-        # Generate raw intra-burst gaps & multi-modal human pause gaps
-        raw_gaps = []
-        target_span = total_working_sec * rng.uniform(0.91, 0.97)
-
-        for i in range(1, num_rows):
-            cur_type = types[i]
-            prev_act = str(row_acts[i - 1] or "").strip().lower() if row_acts else ""
-            cur_act = str(row_acts[i] or "").strip().lower() if row_acts else ""
-            act_changed = bool(prev_act and cur_act and prev_act != cur_act)
-
-            if not is_pause[i - 1]:
-                # INTRA-BURST RAPID FLOW (4-15+ logs can easily fall within 1 single minute!)
-                if cur_type == "insert_provision":
-                    if num_rows > 600:
-                        g = rng.uniform(0.8, 4.5) if rng.random() < 0.85 else rng.uniform(5.0, 12.0)
-                    else:
-                        g = rng.uniform(2.0, 8.5) if rng.random() < 0.8 else rng.uniform(9.0, 16.0)
-                elif cur_type == "edit_provision":
-                    g = rng.uniform(3.0, 11.0) if rng.random() < 0.75 else rng.uniform(12.0, 26.0)
-                elif cur_type == "split_merge":
-                    g = rng.uniform(4.0, 14.0)
-                elif cur_type == "delete":
-                    g = rng.uniform(6.0, 20.0)
-                elif cur_type == "bulk_delete":
-                    g = rng.uniform(45.0, 140.0)
-                else:
-                    g = rng.uniform(3.0, 12.0) if rng.random() < 0.75 else rng.uniform(12.0, 22.0)
-                raw_gaps.append(g)
+                    gap_kinds.append("medium_pause")
+                    raw_gaps.append(rng.uniform(120.0, 185.0))  # 2-3 min randomized pause
+                entries_since_pause = 1
+                next_burst_len = rng.randint(2, 3)
             else:
-                # BETWEEN-BURST HUMAN PAUSE (non-predictable multi-modal variance: 25s up to 13+ mins!)
-                roll = rng.random()
-                if cur_type == "bulk_delete":
-                    # Preparing/reviewing before bulk delete: 2 to 7.5 min
-                    g = rng.uniform(120.0, 450.0)
-                elif act_changed:
-                    # Opening new Act PDF, checking gazette/sections: 1.5 to 12 min
-                    g = rng.uniform(90.0, 720.0) if roll < 0.75 else rng.uniform(35.0, 90.0)
+                gap_kinds.append("burst")
+                if post_act_protected or rng.random() < 0.85:
+                    raw_gaps.append(rng.uniform(9.5, 15.5))  # 10-15s rapid entry range
                 else:
-                    if roll < 0.30:
-                        # Short pause (next section lookup): 20s to 80s
-                        g = rng.uniform(20.0, 80.0)
-                    elif roll < 0.72:
-                        # Medium reading/checking pause: 1.5m to 5.5m
-                        g = rng.uniform(90.0, 330.0)
-                    else:
-                        # Long deep work / PDF cross-verify / mini break: 6m to 13m
-                        g = rng.uniform(360.0, 780.0)
-                raw_gaps.append(g)
+                    raw_gaps.append(rng.uniform(16.0, 24.0))  # slight organic edit variance
+                entries_since_pause += 1
 
-        # Fit total duration naturally to [~75%-97%] of working shift without blowing shift_end!
-        burst_sum = sum(g for g, p in zip(raw_gaps, is_pause) if not p)
-        pause_sum = sum(g for g, p in zip(raw_gaps, is_pause) if p)
-        total_raw = burst_sum + pause_sum
+        # Anchor last timestamp strictly 1-59s before d_end (so default end_buffer_minutes=3 lands 3-4 min before shift_end)
+        end_pad_sec = min(rng.uniform(1.0, 59.0), max(1.0, total_working_sec * 0.1))
+        start_offset = min(rng.uniform(45.0, 240.0), max(1.0, (total_working_sec - end_pad_sec) * 0.015))
+        target_span = max(1.0, total_working_sec - start_offset - end_pad_sec)
+        total_raw = sum(raw_gaps)
 
         if total_raw > target_span:
-            # First try preserving rapid bursts as-is and scaling down long pauses to fit shift cleanly
-            remaining_for_pauses = target_span - burst_sum
-            if remaining_for_pauses > pause_sum * 0.20 and pause_sum > 0:
-                pause_scale = remaining_for_pauses / pause_sum
-                final_gaps = [
-                    (g * pause_scale if p else g)
-                    for g, p in zip(raw_gaps, is_pause)
-                ]
+            med_indices = [idx for idx, k in enumerate(gap_kinds) if k in ("medium_pause", "bulk_delete")]
+            reg_pause_indices = [
+                idx for idx, k in enumerate(gap_kinds)
+                if k in ("medium_pause", "bulk_delete", "short_pause", "short_pause_locked")
+            ]
+            med_sum = sum(raw_gaps[idx] for idx in med_indices)
+            reg_pause_sum = sum(raw_gaps[idx] for idx in reg_pause_indices)
+            act_sum = sum(g for g, k in zip(raw_gaps, gap_kinds) if k == "act_change")
+            burst_sum = sum(g for g, k in zip(raw_gaps, gap_kinds) if k == "burst")
+            deficit = total_raw - target_span
+
+            if med_sum > 0 and deficit <= med_sum * 0.70:
+                # Tier 1: trim only medium/bulk_delete pauses; keep act_change (4-5m), 30-40s & 10-15s intact
+                med_scale = (med_sum - deficit) / med_sum
+                med_set = set(med_indices)
+                final_gaps = [g * med_scale if i in med_set else g for i, g in enumerate(raw_gaps)]
+            elif reg_pause_sum > 0 and (target_span - burst_sum - act_sum) >= reg_pause_sum * 0.45:
+                # Tier 2: trim regular pauses; keep act_change (4-5m) & rapid 10-15s bursts intact
+                reg_scale = (target_span - burst_sum - act_sum) / reg_pause_sum
+                reg_set = set(reg_pause_indices)
+                final_gaps = [g * reg_scale if i in reg_set else g for i, g in enumerate(raw_gaps)]
             else:
-                # Very dense file (e.g. thousands of rows): scale everything smoothly to fit working shift
+                # Tier 3: ultra-dense file — scale proportionally to preserve hierarchy (act > medium > short > burst)
                 scale = target_span / max(1.0, total_raw)
                 final_gaps = [g * scale for g in raw_gaps]
         else:
-            # Expand ONLY the pause gaps naturally so sparse files spread nicely across the whole shift
-            # while keeping intra-burst logs fast (multiple logs inside 1 minute!)
             extra = target_span - total_raw
-            if pause_sum > 0:
-                pause_weights = [rng.uniform(0.4, 1.8) if p else 0.0 for p in is_pause]
-                w_sum = sum(pause_weights) or 1.0
+            expand_weights = [0.0] * len(raw_gaps)
+            if extra > 0:
+                med_indices = [idx for idx, k in enumerate(gap_kinds) if k in ("medium_pause", "bulk_delete")]
+                short_unlocked_indices = [idx for idx, k in enumerate(gap_kinds) if k == "short_pause"]
+                all_pause_indices = [idx for idx, k in enumerate(gap_kinds) if k != "burst"]
+                med_sum = sum(raw_gaps[idx] for idx in med_indices)
+
+                if med_indices and extra <= max(med_sum * 2.5, len(med_indices) * 300.0):
+                    # Tier 1: absorb extra inside medium/bulk_delete pauses only
+                    for idx in med_indices:
+                        expand_weights[idx] = rng.uniform(0.3, 1.8)
+                else:
+                    # Tier 2: promote a random subset of unlocked short pauses while keeping ~45% at 30-40s,
+                    # preserving Act-change (4-5m), first post-Act 30-40s pause, and 10-15s bursts
+                    promote_count = int(len(short_unlocked_indices) * 0.55)
+                    if not med_indices and promote_count == 0 and short_unlocked_indices:
+                        promote_count = max(1, len(short_unlocked_indices) // 2)
+                    promoted = rng.sample(short_unlocked_indices, promote_count) if promote_count > 0 else []
+                    tier2_pool = med_indices + promoted
+
+                    if tier2_pool and (extra / len(tier2_pool)) <= 780.0:
+                        for idx in med_indices:
+                            expand_weights[idx] = rng.uniform(0.6, 1.9)
+                        for idx in promoted:
+                            expand_weights[idx] = rng.uniform(0.35, 1.4)
+                    elif all_pause_indices:
+                        # Tier 3: sparse file — spread across pauses (keeping bursts rapid and Act switches balanced)
+                        for idx in all_pause_indices:
+                            k = gap_kinds[idx]
+                            if k == "act_change":
+                                expand_weights[idx] = rng.uniform(0.35, 0.85)
+                            elif k == "short_pause_locked":
+                                expand_weights[idx] = rng.uniform(0.25, 0.65)
+                            else:
+                                expand_weights[idx] = rng.uniform(0.65, 1.65)
+
+            w_sum = sum(expand_weights)
+            if w_sum > 0:
                 final_gaps = [
-                    g + ((w / w_sum) * extra if p else 0.0)
-                    for g, p, w in zip(raw_gaps, is_pause, pause_weights)
+                    g + (w / w_sum) * extra
+                    for g, w in zip(raw_gaps, expand_weights)
                 ]
             else:
                 scale = target_span / max(1.0, total_raw)
                 final_gaps = [g * scale for g in raw_gaps]
 
-        start_offset = min(rng.uniform(45.0, 240.0), max(5.0, total_working_sec * 0.015))
         offsets = [start_offset]
         cur_off = start_offset
         for g in final_gaps:
@@ -406,7 +419,7 @@ def generate_action_realistic_timeline(
             offsets.append(cur_off)
 
         # Hard clamp within total_working_sec so timestamps NEVER overflow past shift_end!
-        max_off = max(1.0, total_working_sec - 2.0)
+        max_off = max(1.0, total_working_sec - 1.0)
         if offsets[-1] > max_off:
             scale = (max_off - offsets[0]) / max(1e-6, (offsets[-1] - offsets[0]))
             base0 = offsets[0]
@@ -871,7 +884,7 @@ def distribute_excel_timestamps(
     timestamp_col=None,
     mode="natural",
     start_buffer_minutes=8,
-    end_buffer_minutes=8,
+    end_buffer_minutes=3,
     apply_light_blue_theme=False,
     user_name="",
     output_path=None,
