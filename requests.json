@@ -1,5 +1,28 @@
 [
   {
+    "id": "REQ-20261221-22A23D",
+    "created_at": "2026-12-21 19:44:54",
+    "user_name": "Niral",
+    "filename": "changes_log_2026-12-21_Niral.xlsx",
+    "target_date": "2026-12-21",
+    "shift_start": "09:59",
+    "shift_end": "20:15",
+    "lunch_start": "13:00",
+    "lunch_end": "14:00",
+    "break2_enabled": false,
+    "break2_start": null,
+    "break2_end": null,
+    "num_rows": 2605,
+    "working_hours": 9.27,
+    "avg_minutes_per_log": 0.21,
+    "first_timestamp": "2026-12-21 10:09:15",
+    "last_timestamp": "2026-12-21 20:11:19",
+    "status": "PENDING",
+    "approved_at": null,
+    "rejection_reason": null,
+    "preview_comparisons": []
+  },
+  {
     "id": "REQ-20261221-F5B87C",
     "created_at": "2026-12-21 19:35:08",
     "user_name": "Niral",
