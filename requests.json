@@ -1,5 +1,28 @@
 [
   {
+    "id": "REQ-20261226-FB6385",
+    "created_at": "2026-12-26 21:16:56",
+    "user_name": "Niral",
+    "filename": "changes_log_2026-12-26_Niral.xlsx",
+    "target_date": "2026-12-26",
+    "shift_start": "16:35",
+    "shift_end": "23:46",
+    "lunch_start": "00:00",
+    "lunch_end": "00:00",
+    "break2_enabled": false,
+    "break2_start": null,
+    "break2_end": null,
+    "num_rows": 2011,
+    "working_hours": 7.18,
+    "avg_minutes_per_log": 0.21,
+    "first_timestamp": "2026-12-26 16:45:41",
+    "last_timestamp": "2026-12-26 23:42:51",
+    "status": "PENDING",
+    "approved_at": null,
+    "rejection_reason": null,
+    "preview_comparisons": []
+  },
+  {
     "id": "REQ-20261226-173223",
     "created_at": "2026-12-26 17:23:47",
     "user_name": "Kenil",
